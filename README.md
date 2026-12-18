@@ -1,0 +1,55 @@
+# SingBox (MVP v0.1.0)
+
+适用于已确认的 FriendlyElec NanoPi R3S LTS、iStoreOS 25.12.6（修订 `2026112721`，`rockchip/armv8`，包架构 `aarch64_generic`）的 LuCI 管理插件。单个 `.run` 包含 LuCI 插件 APK 和官方 sing-box 1.14.9 OpenWrt APK；不内置面板或代理配置。插件保存完整 JSON 原始文件，并用本机 `sing-box check` 校验，不改写配置内容。
+
+**状态：旧版插件已在 R3S 通过 iStore 安装；用户确认在 TUN 配置加入 `auto_redirect: true` 后，直连和代理均可访问。新版页面、订阅下载、核心 APK 集成及其余真机场景仍待验收。** 当前构建使用 OpenWrt 25.12.6 `rockchip/armv8` 官方 SDK；在完成 A01–A18 的真机项目后，才能将 `.run` 标记为正式可用。
+
+## 安装前提
+
+- 目标设备输出已锁定：`aarch64`、iStoreOS `25.12.6` / `2026112721`、`aarch64_generic`、`friendlyarm,nanopi-r3s-lts`、`/usr/bin/apk`。
+- `.run` 内嵌[官方 v1.14.9 发布的 OpenWrt aarch64_generic APK](https://github.com/SagerNet/sing-box/releases/tag/v1.14.9)，SHA-256 为 `e182a979ab0ba7b177632f29c020be01a2465bac7dc2486163c199c8b5d3ddbb`；构建和安装时均校验该哈希。它安装 `/usr/bin/sing-box`，并按官方包内容安装其原生默认 UCI 配置、JSON 和 init 脚本；本插件不编辑这些文件，也不启动原生服务。
+- 可用的软件源需提供 `luci-base`、`rpcd`、`jsonfilter`、`curl`、`ca-bundle`，以及官方核心 APK 声明的 `firewall4`、`kmod-inet-diag`、`kmod-nft-queue`、`kmod-tun`。安装脚本不会跳过依赖验证。
+- 含 TUN 的配置还需要固件提供相应内核模块、权限和网络环境。插件不自动设置防火墙、DNS、路由或 TUN。
+- R3S 上使用 `auto_route` 的用户配置已通过加入 `auto_redirect: true` 恢复直连和代理访问；这是用户 JSON 中的设置，插件不会自动注入。
+- 订阅必须返回完整、可独立运行的 sing-box JSON；不支持 Clash YAML、Base64 节点列表、节点 URI 或订阅转换。相对资源路径以 `/etc/singbox-lite` 为工作目录。首次下载和故障时，请确保路由器自身仍有可用的 HTTP 或 HTTPS 网络路径。
+
+若设备原来运行 MoMo、OpenClash 或其他 sing-box 服务，请先由用户自行停止旧服务并检查规则清理，再启动本插件。插件检测到其他代理进程时会拒绝启动，不会停止其他服务。
+
+## 构建
+
+在 Linux x86_64 构建机上准备已核对 SHA-256 的 [OpenWrt 25.12.6 rockchip/armv8 SDK](https://downloads.openwrt.org/releases/25.12.6/targets/rockchip/armv8/)；SDK 文件哈希固定为 `2a45cbfa7e6cce588d006039205afba03bd242e90d2df4dc442920716a642ce0`。将 [megastep/makeself](https://github.com/megastep/makeself/tree/release-2.5.0) `release-2.5.0`（commit `09488c50c6bdc40aec8e3a9b23a539c5054a634c`）放在 `tools/makeself`。
+
+```sh
+./tests/run.sh
+SDK_DIR=/path/to/openwrt-sdk-25.12.6-rockchip-armv8 ./scripts/build-run.sh
+```
+
+构建脚本默认下载并校验官方核心 APK；也可用 `CORE_APK=/path/to/sing-box_1.14.9_openwrt_aarch64_generic.apk` 指定已下载的相同文件。生成 `dist/singbox-lite-v0.1.0-arm64.run`、同名 `.sha256`，以及 `dist/payload/` 下的两个 APK。GitHub Actions 执行相同构建与 `.run --check`。目标 iStoreOS 25.12.6 使用 apk，因此不生成 IPK。
+
+## 安装与使用
+
+先对照发布的 `.sha256` 校验 `.run`。在 iStore 软件商店 → 手动安装上传 `.run`，或通过 SSH 执行：
+
+```sh
+sh /tmp/singbox-lite-v0.1.0-arm64.run
+```
+
+随后打开 **服务 → SingBox**。运行状态逐行显示；“未运行”为红色，“运行中”为绿色，启动、停止、重启按钮分别为蓝、红、黑色。下方依次为“启动”“配置管理”“开机自启”标签。启动页可选择配置，并在选择框旁上传本地 `.json`；配置管理页底部列出所有配置的名称、类型、最近更新时间及逐条“更新”“删除”操作。本地导入配置不能更新，已选中或正在运行的配置不能删除。填写名称与 HTTP/HTTPS 订阅 URL 后可下载配置。名称为必填项，空白时输入框标红；配置 ID 由后台生成并在界面隐藏。重复名称会要求确认替换。下载内容仍须通过 JSON 与 `sing-box check` 校验后才会保存，失败时保留旧文件。右下角 LuCI 保存按钮保存设置和启动配置选择，但不会启动服务；运行中切换配置会要求确认并重启。定时更新默认关闭，使用五段 Cron 表达式，例如 `0 9,19 * * *`。启动时从实际运行的 JSON 中读取官方 API dashboard 与 Clash API 监听设置；两个面板按钮分别打开 `/dashboard/` 和 `/ui/`。若 API 仅监听路由器的 `127.0.0.1`，LAN 浏览器无法直连，页面会提示。软件包及系统服务仍使用原标识 `singbox-lite`，以便原地升级并保留配置。
+
+运行状态来自本插件的 procd 实例 PID；“运行中”只表示进程存活，不表示代理已连通。页面仅显示最近操作摘要。系统日志可在 LuCI 系统日志中查看，但插件不写订阅 URL、节点密码或配置内容。配置文件和 UCI 元数据限 root 读取。
+
+## 数据、卸载与恢复
+
+- 原始配置：`/etc/singbox-lite/configs/<id>.json`。
+- 最近一份有效备份：`/etc/singbox-lite/backups/<id>.json`。
+- 订阅元数据及设置：`/etc/config/singbox-lite`。
+- 临时上传、锁、运行状态：`/var/run/singbox-lite`。
+- 卸载插件：`apk del luci-app-singbox-lite`。包卸载钩子停止本插件服务、取消自启和定时任务；保留用户配置、备份和由官方 APK 安装的独立核心。若也要卸载核心，另执行 `apk del sing-box`。
+
+若更新失败且自动恢复也失败，先在页面停止服务，检查 `/etc/singbox-lite/backups/` 的最近有效文件及用户 JSON 依赖，再手动恢复所需配置并重新启动。不要把包含凭据的文件发到公开 issue。需要彻底删除用户数据时，卸载后由管理员手动删除 `/etc/singbox-lite` 和 `/etc/config/singbox-lite`；这不会删除独立核心。
+
+## 验收状态
+
+`./tests/run.sh` 覆盖 Shell/JS/ACL 静态检查、原始字节保存、无效配置拒绝、运行中更新回滚、停止态更新、cron 幂等与参数校验。GitHub Actions 检查 APK 构建、Makeself 完整性与 SHA-256。
+
+**待 R3S 真机验收：** 新版 `.run` 安装与 LuCI 菜单、真实 `sing-box check` 与上传、HTTPS/TLS 错误处理、procd PID 与并发、其他管理器冲突、开机延迟取消、TUN 停止后网络恢复、重装升级卸载。A16 已有直连和代理访问成功的用户反馈，管理页、DNS 与停止后的恢复仍需分别记录。验收记录应按 `MVP.md` 的 A01–A18 逐项填写；未验证的项目不得视为通过。

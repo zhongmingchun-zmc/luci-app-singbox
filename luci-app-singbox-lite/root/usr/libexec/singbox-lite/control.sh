@@ -1,0 +1,367 @@
+#!/bin/sh
+# All mutating entry points share one lock. Never print user JSON, URLs or core diagnostics.
+set -u
+umask 077
+BASE=${SBL_BASE:-/etc/singbox-lite}
+CONFIGS=$BASE/configs
+BACKUPS=$BASE/backups
+STATE=${SBL_STATE:-/var/run/singbox-lite}
+UCI=${SBL_UCI:-uci}
+CORE=${SBL_CORE:-/usr/bin/sing-box}
+INIT=${SBL_INIT:-/etc/init.d/singbox-lite}
+CRON=${SBL_CRON:-/etc/crontabs/root}
+MAX=10485760
+ACTION=${1:-}
+shift || :
+
+json_quote() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\r/\\r/g; s/\t/\\t/g' | tr -d '\n'; }
+ok() { printf '{"ok":true,"message":"%s"}\n' "$(json_quote "$1")"; }
+fail() {
+ case "$ACTION" in update|download|import) [ ! -d "$STATE" ] || record "失败：$1";; esac
+ printf '{"ok":false,"error":"%s"}\n' "$(json_quote "$1")"; exit 1;
+}
+valid_id() { case "$1" in ''|*[!a-zA-Z0-9_-]*) return 1;; esac; [ ${#1} -le 48 ]; }
+valid_name() { [ -n "$1" ] && [ ${#1} -le 120 ] && ! printf '%s' "$1" | LC_ALL=C grep -q '[[:cntrl:]]'; }
+valid_bool() { [ "$1" = 0 ] || [ "$1" = 1 ]; }
+valid_delay() { case "$1" in ''|*[!0-9]*) return 1;; esac; [ "$1" -le 300 ]; }
+normalize_cron() {
+ printf '%s\n' "$1" | awk '
+ function number(v, low, high) { return v ~ /^[0-9]+$/ && v + 0 >= low && v + 0 <= high }
+ function field(v, low, high, items, parts, bounds, n, i, count, base) {
+  n = split(v, items, ","); if (n < 1) return 0
+  for (i = 1; i <= n; i++) {
+   count = split(items[i], parts, "/"); if (count > 2 || count < 1) return 0
+   if (count == 2 && !number(parts[2], 1, high - low + 1)) return 0
+   base = parts[1]; if (base == "*") continue
+   if (index(base, "-")) {
+    if (split(base, bounds, "-") != 2 || !number(bounds[1], low, high) || !number(bounds[2], low, high) || bounds[1] + 0 > bounds[2] + 0) return 0
+   } else if (!number(base, low, high)) return 0
+  }
+  return 1
+ }
+ NR == 1 {
+  if (NF != 5 || !field($1,0,59) || !field($2,0,23) || !field($3,1,31) || !field($4,1,12) || !field($5,0,7)) exit 1
+  print $1 " " $2 " " $3 " " $4 " " $5
+ }
+ END { if (NR != 1) exit 1 }
+ '
+}
+valid_url() { case "$1" in http://?*|https://?*) [ ${#1} -le 2048 ] && ! printf '%s' "$1" | LC_ALL=C grep -q '[[:space:][:cntrl:]]';; *) return 1;; esac; }
+valid_panel() { case "$1" in ''|http://*|https://*) [ ${#1} -le 2048 ] && ! printf '%s' "$1" | LC_ALL=C grep -q '[[:space:][:cntrl:]]';; *) return 1;; esac; }
+cfg() { "$UCI" -q get "singbox-lite.main.$1" 2>/dev/null || :; }
+profile() { "$UCI" -q get "singbox-lite.$1.$2" 2>/dev/null || :; }
+exists() { [ "$("$UCI" -q get "singbox-lite.$1" 2>/dev/null || :)" = profile ]; }
+core_ok() { [ -x "$CORE" ]; }
+ensure_dirs() { mkdir -p "$CONFIGS" "$BACKUPS" "$STATE/uploads"; chmod 700 "$BASE" "$CONFIGS" "$BACKUPS" "$STATE" "$STATE/uploads"; }
+lock() {
+ ensure_dirs
+ n=0
+ while ! mkdir "$STATE/lock" 2>/dev/null; do
+  n=$((n+1)); [ "$n" -lt 30 ] || fail '操作繁忙，请稍后重试'
+  sleep 1
+ done
+ trap 'rmdir "$STATE/lock" 2>/dev/null || :' EXIT HUP INT TERM
+}
+running_pid() {
+ ubus -S call service list '{"name":"singbox-lite"}' 2>/dev/null |
+  jsonfilter -e '@.*.instances.*.pid' 2>/dev/null | head -n 1
+}
+running_id() { [ -f "$STATE/running" ] && cat "$STATE/running" || :; }
+write_panels() {
+ file=$CONFIGS/$1.json
+ api_listen=''; api_port=''; api_tls=false; api_enabled=false; index=0
+ while [ "$index" -lt 32 ]; do
+  kind=$(jsonfilter -i "$file" -e "@.services[$index].type" 2>/dev/null || :)
+  [ -n "$kind" ] || break
+  if [ "$kind" = api ]; then
+   enabled=$(jsonfilter -i "$file" -e "@.services[$index].dashboard.enabled" 2>/dev/null || :)
+   case "$enabled" in true|1)
+    api_listen=$(jsonfilter -i "$file" -e "@.services[$index].listen" 2>/dev/null || :)
+    api_port=$(jsonfilter -i "$file" -e "@.services[$index].listen_port" 2>/dev/null || :)
+    tls=$(jsonfilter -i "$file" -e "@.services[$index].tls.enabled" 2>/dev/null || :)
+    [ "$tls" != true ] && [ "$tls" != 1 ] || api_tls=true
+    api_enabled=true;;
+   esac
+   break
+  fi
+  index=$((index+1))
+ done
+ clash_controller=$(jsonfilter -i "$file" -e '@.experimental.clash_api.external_controller' 2>/dev/null || :)
+ clash_ui=$(jsonfilter -i "$file" -e '@.experimental.clash_api.external_ui' 2>/dev/null || :)
+ printf '{"official_listen":"%s","official_port":"%s","official_tls":%s,"official_enabled":%s,"clash_controller":"%s","clash_enabled":%s}\n' \
+  "$(json_quote "$api_listen")" "$(json_quote "$api_port")" "$api_tls" "$api_enabled" "$(json_quote "$clash_controller")" "$([ -n "$clash_controller" ] && [ -n "$clash_ui" ] && echo true || echo false)" > "$STATE/panels"
+ chmod 600 "$STATE/panels"
+}
+cancel_delay() {
+ rm -f "$STATE/boot-token"
+ if [ -f "$STATE/boot-pid" ]; then
+  pid=$(cat "$STATE/boot-pid")
+  case "$pid" in *[!0-9]*|'') :;; *) kill "$pid" 2>/dev/null || :;; esac
+  rm -f "$STATE/boot-pid"
+ fi
+}
+conflict() {
+ own=$(running_pid)
+ for p in $(pidof sing-box 2>/dev/null || :); do [ "$p" = "$own" ] || return 0; done
+ for s in momo openclash sing-box; do
+  [ -x "/etc/init.d/$s" ] || continue
+  /etc/init.d/"$s" status >/dev/null 2>&1 && return 0
+ done
+ return 1
+}
+check_file() {
+ core_ok || fail '未安装兼容的官方 sing-box 核心'
+ [ -f "$1" ] && [ ! -L "$1" ] || fail '配置文件不可用'
+ [ "$(wc -c < "$1")" -le "$MAX" ] || fail '配置超过 10 MiB'
+ kind=$(jsonfilter -i "$1" -t '@' 2>/dev/null)
+ [ "$kind" = object ] || fail '配置必须是顶层 JSON 对象'
+ (cd "$BASE" && "$CORE" check -c "$1" >/dev/null 2>&1) || fail 'sing-box 配置校验失败；请检查外部资源和工作目录'
+}
+ensure_selected() {
+ id=$(cfg active_config)
+ valid_id "$id" && exists "$id" && [ -f "$CONFIGS/$id.json" ] || fail '请先选择有效配置'
+}
+wait_running() {
+ i=0; first_pid=''
+ while [ "$i" -lt 4 ]; do
+  p=$(running_pid)
+  [ -n "$p" ] || return 1
+  [ -z "$first_pid" ] && first_pid=$p
+  [ "$p" = "$first_pid" ] || return 1
+  sleep 1
+  i=$((i+1))
+ done
+}
+start_internal() {
+ [ -z "$(running_pid)" ] || { ok '已经运行'; return; }
+ ensure_selected
+ check_file "$CONFIGS/$id.json"
+ conflict && fail '检测到其他代理管理器或 sing-box 进程，请先手动处理冲突及旧规则'
+ "$INIT" start >/dev/null 2>&1 || fail '启动失败'
+ wait_running || fail '启动后进程未持续运行'
+ printf '%s\n' "$id" > "$STATE/running"
+ write_panels "$id"
+ ok '已启动'
+}
+stop_internal() {
+ cancel_delay
+ "$INIT" stop >/dev/null 2>&1 || fail '停止失败'
+ rm -f "$STATE/running" "$STATE/panels"
+ ok '已停止'
+}
+restart_internal() {
+ ensure_selected
+ check_file "$CONFIGS/$id.json"
+ own=$(running_pid)
+ if [ -z "$own" ]; then start_internal; return; fi
+ # A restart cannot take over an unrelated sing-box process.
+ conflict && fail '检测到其他代理进程，拒绝重启'
+ "$INIT" restart >/dev/null 2>&1 || fail '重启失败'
+ wait_running || fail '重启后进程未持续运行'
+ printf '%s\n' "$id" > "$STATE/running"
+ write_panels "$id"
+ ok '已重启'
+}
+record() {
+ printf '%s | %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" > "$STATE/last-result"
+}
+status() {
+ ensure_dirs
+ selected=$(cfg active_config); pid=$(running_pid)
+ actual=''; [ -z "$pid" ] || actual=$(running_id)
+ if ! core_ok; then state=missing_core
+ elif [ -f "$STATE/boot-token" ]; then state=delayed
+ elif [ -n "$pid" ]; then state=running
+ elif [ -z "$selected" ]; then state=unconfigured
+ else state=stopped; fi
+ version=''; core_ok && version=$($CORE version 2>/dev/null | head -n 1 | cut -c 1-80)
+ panels='{}'; [ "$state" != running ] || { [ ! -f "$STATE/panels" ] || panels=$(cat "$STATE/panels"); }
+ enabled=0; "$INIT" enabled >/dev/null 2>&1 && enabled=1
+ last=''; [ -f "$STATE/last-result" ] && last=$(cat "$STATE/last-result")
+ printf '{"ok":true,"state":"%s","selected":"%s","actual":"%s","pid":"%s","version":"%s","enabled":%s,"auto_update":"%s","cron":"%s","delay":"%s","panel_url":"%s","panels":%s,"last":"%s"}\n' \
+  "$state" "$(json_quote "$selected")" "$(json_quote "$actual")" "$(json_quote "$pid")" "$(json_quote "$version")" "$enabled" "$(cfg auto_update)" "$(json_quote "$(cfg update_cron)")" "$(cfg startup_delay)" "$(json_quote "$(cfg panel_url)")" "$panels" "$(json_quote "$last")"
+}
+list_profiles() {
+ printf '{"ok":true,"profiles":['
+ comma=''
+ for path in "$CONFIGS"/*.json; do
+  [ -e "$path" ] || continue
+  id=${path##*/}; id=${id%.json}; valid_id "$id" && exists "$id" || continue
+  printf '%s{"id":"%s","name":"%s","source":"%s","updated":"%s"}' "$comma" "$id" "$(json_quote "$(profile "$id" name)")" "$(json_quote "$(profile "$id" source)")" "$(json_quote "$(profile "$id" updated)")"
+  comma=,
+ done
+ printf ']}\n'
+}
+id_for_name() {
+ for candidate in "$CONFIGS"/*.json; do
+  [ -e "$candidate" ] || continue
+  candidate=${candidate##*/}; candidate=${candidate%.json}
+  valid_id "$candidate" && exists "$candidate" || continue
+  [ "$(profile "$candidate" name)" = "$1" ] && { printf '%s' "$candidate"; return; }
+ done
+}
+generated_id() {
+ stamp=$(date '+%s%3N')
+ case "$stamp" in *[!0-9]*|'') stamp="$(date '+%s')$(od -An -N2 -tu2 /dev/urandom | awk '{printf "%03d", $1 % 1000}')";; esac
+ candidate=p$stamp; suffix=0
+ while exists "$candidate" || [ -e "$CONFIGS/$candidate.json" ]; do
+  suffix=$((suffix+1)); candidate=p${stamp}_$suffix
+ done
+ printf '%s' "$candidate"
+}
+resolve_import_id() {
+ id=$1
+ if [ -z "$id" ]; then
+  existing=$(id_for_name "$2")
+  if [ -n "$existing" ]; then
+   [ "$3" = 1 ] || fail '同名配置已存在，请确认替换'
+   id=$existing
+  else id=$(generated_id); fi
+ else
+  valid_id "$id" || fail '配置 ID 无效'
+  exists "$id" && [ "$3" != 1 ] && fail '同名配置已存在，请确认替换'
+ fi
+}
+save_profile() {
+ id=$1; name=$2; source=$3; url=$4
+ "$UCI" set "singbox-lite.$id=profile"
+ "$UCI" set "singbox-lite.$id.name=$name"
+ "$UCI" set "singbox-lite.$id.source=$source"
+ if [ "$source" = subscription ]; then "$UCI" set "singbox-lite.$id.url=$url"; else "$UCI" -q delete "singbox-lite.$id.url" || :; fi
+ "$UCI" set "singbox-lite.$id.updated=$(date '+%Y-%m-%d %H:%M:%S')"
+ "$UCI" commit singbox-lite
+ chmod 600 /etc/config/singbox-lite 2>/dev/null || :
+}
+replace_file() {
+ id=$1; tmp=$2; name=$3; source=$4; url=$5
+ old=$CONFIGS/$id.json; backup=$BACKUPS/$id.json
+ was_running=0; [ -n "$(running_pid)" ] && [ "$(running_id)" = "$id" ] && was_running=1
+ if [ -f "$old" ] && cmp -s "$old" "$tmp"; then rm -f "$tmp"; record '无更新'; ok '内容无变化'; return; fi
+ if [ -f "$old" ]; then
+  bt=$(mktemp "$BACKUPS/.backup.XXXXXX") || fail '备份失败'
+  cp "$old" "$bt" && chmod 600 "$bt" && mv -f "$bt" "$backup" || fail '备份失败'
+ fi
+ [ ! -f "$backup" ] || chmod 600 "$backup"
+ mv -f "$tmp" "$old" || fail '保存失败'
+ chmod 600 "$old"
+ if [ "$was_running" -eq 1 ]; then
+  "$INIT" restart >/dev/null 2>&1
+  if ! wait_running; then
+   rt=$(mktemp "$CONFIGS/.rollback.XXXXXX") || fail '回滚暂存失败，请检查备份'
+   cp "$backup" "$rt" && chmod 600 "$rt" && mv -f "$rt" "$old" || fail '回滚失败，请检查备份'
+   "$INIT" restart >/dev/null 2>&1 || :
+   if ! wait_running; then record '更新失败，旧服务恢复失败；备份已保留'; fail '更新失败且旧服务未恢复，请检查备份'; fi
+   record '更新失败，已回滚'; fail '更新后启动失败，已恢复旧配置'
+  fi
+  write_panels "$id"
+ fi
+ save_profile "$id" "$name" "$source" "$url"
+ record '更新成功'
+ ok '配置已保存'
+}
+stage_download() {
+ url=$1; out=$2
+ valid_url "$url" || fail '订阅仅支持 HTTP/HTTPS URL'
+ curl --fail --silent --show-error --location --max-redirs 3 --proto '=http,https' --proto-redir '=http,https' \
+  --connect-timeout 10 --max-time 60 --max-filesize "$MAX" --output "$out" "$url" >/dev/null 2>&1 || fail '下载失败：请检查网络、响应状态或文件大小'
+ [ "$(wc -c < "$out")" -le "$MAX" ] || fail '配置超过 10 MiB'
+ check_file "$out"
+}
+do_download() {
+ id=$1; name=$2; url=$3; replace=$4
+ valid_name "$name" && valid_url "$url" && valid_bool "$replace" || fail '参数无效'
+ core_ok || fail '未安装兼容的官方 sing-box 核心'
+ resolve_import_id "$id" "$name" "$replace"
+ tmp=$(mktemp "$CONFIGS/.download.XXXXXX") || fail '空间不足'
+ trap 'rm -f "$tmp"; rmdir "$STATE/lock" 2>/dev/null || :' EXIT HUP INT TERM
+ stage_download "$url" "$tmp"
+ replace_file "$id" "$tmp" "$name" subscription "$url"
+}
+do_update() {
+ id=$1; valid_id "$id" && exists "$id" || fail '配置不存在'
+ [ "$(profile "$id" source)" = subscription ] || fail '此配置不是订阅型'
+ url=$(profile "$id" url); valid_url "$url" || fail '订阅 URL 无效'
+ tmp=$(mktemp "$CONFIGS/.update.XXXXXX") || fail '空间不足'
+ trap 'rm -f "$tmp"; rmdir "$STATE/lock" 2>/dev/null || :' EXIT HUP INT TERM
+ stage_download "$url" "$tmp"
+ replace_file "$id" "$tmp" "$(profile "$id" name)" subscription "$url"
+}
+apply_settings() {
+ auto=$1; times=$2; delay=$3; panel=$4; boot=$5
+ valid_bool "$auto" && valid_bool "$boot" && valid_delay "$delay" && valid_panel "$panel" || fail '设置参数无效'
+ normalized=$(normalize_cron "$times") || fail 'Cron 表达式必须是有效的五段式'
+ "$UCI" set "singbox-lite.main.auto_update=$auto"
+ "$UCI" set "singbox-lite.main.update_cron=$normalized"
+ "$UCI" -q delete singbox-lite.main.update_times || :
+ "$UCI" set "singbox-lite.main.startup_delay=$delay"
+ "$UCI" set "singbox-lite.main.panel_url=$panel"
+ "$UCI" commit singbox-lite
+ chmod 600 /etc/config/singbox-lite 2>/dev/null || :
+ cron_tmp=$(mktemp "${CRON}.XXXXXX") || fail '无法更新 cron'
+ [ ! -f "$CRON" ] || sed '/# singbox-lite-managed$/d' "$CRON" > "$cron_tmp"
+ [ "$auto" = 0 ] || printf '%s /usr/libexec/singbox-lite/update.sh scheduled # singbox-lite-managed\n' "$normalized" >> "$cron_tmp"
+ chmod 600 "$cron_tmp"; mv -f "$cron_tmp" "$CRON" || fail '无法更新 cron'
+ /etc/init.d/cron reload >/dev/null 2>&1 || :
+ if [ "$boot" = 1 ]; then "$INIT" enable >/dev/null 2>&1 || fail '启用开机启动失败'
+ else "$INIT" disable >/dev/null 2>&1 || fail '关闭开机启动失败'; cancel_delay; fi
+ ok '设置已保存'
+}
+case "$ACTION" in
+ status) status;;
+ list) list_profiles;;
+ download) lock; do_download "${1:-}" "${2:-}" "${3:-}" "${4:-0}";;
+ update) lock; do_update "${1:-}";;
+ import)
+  lock; id=${1:-}; name=${2:-}; token=${3:-}; replace=${4:-0}
+  valid_name "$name" && valid_bool "$replace" || fail '参数无效'
+  core_ok || fail '未安装兼容的官方 sing-box 核心'
+  resolve_import_id "$id" "$name" "$replace"
+  case "$token" in *[!a-f0-9]*|'') fail '上传令牌无效';; esac
+  src=$STATE/uploads/$token; [ -f "$src" ] && [ ! -L "$src" ] || fail '上传不存在'
+  tmp=$(mktemp "$CONFIGS/.import.XXXXXX") || fail '空间不足'
+  trap 'rm -f "$tmp"; rmdir "$STATE/lock" 2>/dev/null || :' EXIT HUP INT TERM
+  cp "$src" "$tmp" || fail '空间不足'; rm -f "$src"
+  check_file "$tmp"; replace_file "$id" "$tmp" "$name" local '';;
+ select)
+  lock; id=${1:-}; apply=${2:-0}; valid_id "$id" && valid_bool "$apply" && exists "$id" || fail '配置不存在'
+  [ -f "$CONFIGS/$id.json" ] || fail '配置文件缺失'
+  old=$(cfg active_config); pid=$(running_pid)
+  if [ -n "$pid" ] && [ "$id" != "$(running_id)" ] && [ "$apply" != 1 ]; then fail '切换运行配置须明确确认重启'; fi
+  if [ -n "$pid" ] && [ "$id" != "$(running_id)" ]; then check_file "$CONFIGS/$id.json"; fi
+  "$UCI" set "singbox-lite.main.active_config=$id"; "$UCI" commit singbox-lite
+  if [ -n "$pid" ] && [ "$id" != "$(running_id)" ]; then
+   "$INIT" restart >/dev/null 2>&1 || :
+   if ! wait_running; then
+    "$UCI" set "singbox-lite.main.active_config=$old"; "$UCI" commit singbox-lite
+    "$INIT" restart >/dev/null 2>&1 || :
+    wait_running || fail '切换失败，旧服务也未恢复'
+    fail '切换失败，已恢复原配置'
+   fi
+   printf '%s\n' "$id" > "$STATE/running"
+   write_panels "$id"
+  fi
+  ok '启动配置已选择';;
+ start) lock; start_internal;;
+ stop) lock; stop_internal;;
+ restart) lock; restart_internal;;
+ delete)
+  lock; id=${1:-}; valid_id "$id" && exists "$id" || fail '配置不存在'
+  [ "$id" != "$(cfg active_config)" ] || fail '不能删除已选择的配置'
+  if [ -n "$(running_pid)" ] && [ "$id" = "$(running_id)" ]; then fail '不能删除正在运行的配置'; fi
+  rm -f "$CONFIGS/$id.json" "$BACKUPS/$id.json"
+  "$UCI" -q delete "singbox-lite.$id"; "$UCI" commit singbox-lite; ok '已删除';;
+ apply-settings) lock; apply_settings "${1:-}" "${2:-}" "${3:-}" "${4:-}" "${5:-}";;
+ boot-schedule)
+  lock; "$INIT" enabled >/dev/null 2>&1 || exit 0
+  delay=$(cfg startup_delay); valid_delay "$delay" || delay=10
+  cancel_delay
+  token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  printf '%s' "$token" > "$STATE/boot-token"
+  ( sleep "$delay"; "$0" boot-start "$token" >/dev/null 2>&1 ) &
+  printf '%s\n' "$!" > "$STATE/boot-pid"
+  ok '开机启动已安排';;
+ boot-start)
+  lock; [ -f "$STATE/boot-token" ] && [ "$(cat "$STATE/boot-token")" = "${1:-}" ] || exit 0
+  rm -f "$STATE/boot-token" "$STATE/boot-pid"; start_internal;;
+ *) fail '不支持的操作';;
+esac

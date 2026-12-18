@@ -1,0 +1,47 @@
+name: Build R3S installer
+on:
+  workflow_dispatch:
+  push:
+  pull_request:
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y zstd shellcheck nodejs
+      - name: Static and unit checks
+        run: ./tests/run.sh
+      - name: Download pinned OpenWrt SDK
+        run: |
+          curl --fail --location --proto '=https' --output sdk.tar.zst https://downloads.openwrt.org/releases/25.12.6/targets/rockchip/armv8/openwrt-sdk-25.12.6-rockchip-armv8_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+          echo '2a45cbfa7e6cce588d006039205afba03bd242e90d2df4dc442920716a642ce0  sdk.tar.zst' | sha256sum -c -
+          mkdir -p sdk
+          tar --zstd -xf sdk.tar.zst -C sdk --strip-components=1
+      - name: Download pinned Makeself
+        run: |
+          mkdir -p tools
+          git clone --depth 1 --branch release-2.5.0 https://github.com/megastep/makeself.git tools/makeself
+          test "$(git -C tools/makeself rev-parse --short=7 HEAD)" = 09488c5
+      - name: Build APK and run archive
+        run: SDK_DIR="$PWD/sdk" ./scripts/build-run.sh
+      - name: Check archive and payload
+        run: |
+          sh dist/singbox-lite-v0.1.0-arm64.run --check
+          test -s dist/payload/luci-app-singbox-lite-0.1.0-r5.apk
+          test -s dist/payload/sing-box_1.14.9_openwrt_aarch64_generic.apk
+          echo 'e182a979ab0ba7b177632f29c020be01a2465bac7dc2486163c199c8b5d3ddbb  dist/payload/sing-box_1.14.9_openwrt_aarch64_generic.apk' | sha256sum -c -
+          sdk/staging_dir/host/bin/apk adbdump dist/payload/luci-app-singbox-lite-0.1.0-r5.apk > package-metadata.txt
+          grep -q 'arch: noarch' package-metadata.txt
+          grep -q 'pre-upgrade:' package-metadata.txt
+          grep -q 'pre-deinstall:' package-metadata.txt
+          sdk/staging_dir/host/bin/apk adbdump dist/payload/sing-box_1.14.9_openwrt_aarch64_generic.apk > core-metadata.txt
+          grep -q 'name: sing-box' core-metadata.txt
+          grep -q 'arch: aarch64_generic' core-metadata.txt
+          sha256sum -c dist/singbox-lite-v0.1.0-arm64.run.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: singbox-lite-v0.1.0-arm64
+          path: |
+            dist/singbox-lite-v0.1.0-arm64.run
+            dist/singbox-lite-v0.1.0-arm64.run.sha256

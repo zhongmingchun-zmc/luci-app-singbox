@@ -1,0 +1,5 @@
+dist/
+tools/makeself/
+sdk/
+*.tar.zst
+.DS_Store

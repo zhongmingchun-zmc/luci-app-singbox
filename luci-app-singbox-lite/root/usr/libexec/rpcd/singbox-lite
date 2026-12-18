@@ -1,0 +1,63 @@
+#!/bin/sh
+# Restricted ubus API. The only executable behind this object is control.sh.
+set -u
+umask 077
+CTL=/usr/libexec/singbox-lite/control.sh
+UPLOADS=/var/run/singbox-lite/uploads
+MAX=10485760
+if [ "${1:-}" = list ]; then
+ cat <<'JSON'
+{"status":{},"profiles":{},"download":{"id":"","name":"","url":"","replace":0},"update":{"id":""},"select":{"id":"","apply":0},"start":{},"stop":{},"restart":{},"delete":{"id":""},"settings":{"auto":0,"times":"","delay":0,"panel":"","boot":0},"upload_begin":{},"upload_chunk":{"token":"","data":""},"upload_finish":{"token":"","id":"","name":"","replace":0},"upload_abort":{"token":""}}
+JSON
+ exit 0
+fi
+[ "${1:-}" = call ] || exit 1
+input=$(mktemp /tmp/sbl-rpc.XXXXXX) || exit 1
+trap 'rm -f "$input"' EXIT HUP INT TERM
+cat > "$input"
+arg() { jsonfilter -i "$input" -e "@.$1" 2>/dev/null || :; }
+error() { printf '{"ok":false,"error":"%s"}\n' "$1"; exit 0; }
+valid_token() { case "$1" in ''|*[!a-f0-9]*) return 1;; esac; [ ${#1} -eq 32 ]; }
+upload_lock() {
+ n=0
+ while ! mkdir /var/run/singbox-lite/lock 2>/dev/null; do
+  n=$((n+1)); [ "$n" -lt 30 ] || error '操作繁忙，请稍后重试'
+  sleep 1
+ done
+ trap 'rmdir /var/run/singbox-lite/lock 2>/dev/null || :; rm -f "$input"' EXIT HUP INT TERM
+}
+case "${2:-}" in
+ status) "$CTL" status || :;;
+ profiles) "$CTL" list || :;;
+ download) "$CTL" download "$(arg id)" "$(arg name)" "$(arg url)" "$(arg replace)" || :;;
+ update) "$CTL" update "$(arg id)" || :;;
+ select) "$CTL" select "$(arg id)" "$(arg apply)" || :;;
+ start|stop|restart) "$CTL" "$2" || :;;
+ delete) "$CTL" delete "$(arg id)" || :;;
+ settings) "$CTL" apply-settings "$(arg auto)" "$(arg times)" "$(arg delay)" "$(arg panel)" "$(arg boot)" || :;;
+ upload_begin)
+  mkdir -p "$UPLOADS"; chmod 700 /var/run/singbox-lite "$UPLOADS"
+  token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  ( set -C; : > "$UPLOADS/$token" ) 2>/dev/null || error '创建上传失败'
+  printf '{"ok":true,"token":"%s"}\n' "$token";;
+ upload_chunk)
+  token=$(arg token); valid_token "$token" || error '上传令牌无效'
+  upload_lock
+  file=$UPLOADS/$token
+  [ -f "$file" ] && [ ! -L "$file" ] || error '上传不存在'
+  data=$(arg data)
+  [ ${#data} -le 65536 ] || error '分块过大'
+  case "$data" in *[!A-Za-z0-9+/=]*|'') error '上传编码无效';; esac
+  [ "$(( $(wc -c < "$file") + ${#data} ))" -le "$((MAX * 2))" ] || error '配置超过 10 MiB'
+  printf '%s' "$data" | base64 -d >> "$file" 2>/dev/null || error '上传编码无效'
+  [ "$(wc -c < "$file")" -le "$MAX" ] || { rm -f "$file"; error '配置超过 10 MiB'; }
+  printf '{"ok":true}\n';;
+ upload_finish)
+  token=$(arg token); valid_token "$token" || error '上传令牌无效'
+  "$CTL" import "$(arg id)" "$(arg name)" "$token" "$(arg replace)" || :;;
+ upload_abort)
+  token=$(arg token); valid_token "$token" || error '上传令牌无效'
+  upload_lock
+  rm -f "$UPLOADS/$token"; printf '{"ok":true}\n';;
+ *) error '不支持的操作';;
+esac
