@@ -34,11 +34,13 @@ printf '{ "outbounds": [] }\n' > "$root/download.json"
 before=$(cat "$root/restart-count")
 "$ctl" scheduled-update > "$root/result"
 [ "$(cat "$root/restart-count")" -gt "$before" ]
-"$ctl" view home | python3 -c 'import json,sys,base64; d=json.load(sys.stdin); assert d["source"] == "subscription" and b"outbounds" in base64.b64decode(d["content"])'
+"$ctl" view home | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["source"] == "subscription" and d["content"] == {"outbounds": []}'
 "$ctl" log-write '测试日志' >/dev/null
-"$ctl" logs | python3 -c 'import json,sys,base64; d=json.load(sys.stdin); assert "测试日志" in base64.b64decode(d["client"]).decode()'
+"$ctl" log-write error '失败 "引号" 和 反斜杠 \ 测试' >/dev/null
+printf 'INFO[0000] tab\there\nWARN[0001] "quoted" line\n' > "$root/state/core.log"
+"$ctl" logs | python3 -c 'import json,sys; d=json.load(sys.stdin); assert "| info | 测试日志" in d["client"]; assert "| error | 失败 \"引号\" 和 反斜杠 \\ 测试" in d["client"]; assert d["core"].startswith("INFO[0000] tab\there\nWARN[0001] \"quoted\" line")'
 "$ctl" log-clear client >/dev/null
-"$ctl" logs | python3 -c 'import json,sys; assert json.load(sys.stdin)["client"] == ""'
+"$ctl" logs | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["client"] == "" and d["core"].startswith("INFO[0000]")'
 printf 'broken' > "$root/download.json"
 printf '{ "outbounds": [] }\n' > "$root/expected.json"
 if "$ctl" update home > "$root/result"; then echo 'invalid update succeeded' >&2; exit 1; fi
@@ -77,11 +79,11 @@ JSON
 "$ctl" status | python3 -c 'import json,sys; assert json.load(sys.stdin)["panels"] == {}'
 printf '{"edited":true}\n' > "$root/state/uploads/abc123"
 "$ctl" import home '编辑后的名称' abc123 1 subscription https://example.invalid/new >/dev/null
-"$ctl" view home | python3 -c 'import json,sys,base64; d=json.load(sys.stdin); assert d["name"] == "编辑后的名称" and d["url"] == "https://example.invalid/new" and b"edited" in base64.b64decode(d["content"])'
+"$ctl" view home | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["name"] == "编辑后的名称" and d["url"] == "https://example.invalid/new" and d["content"] == {"edited": True}'
 cp "$root/data/configs/home.json" "$root/edited-before.json"
 "$ctl" edit home '仅修改元数据' http://example.invalid/changed >/dev/null
 cmp "$root/edited-before.json" "$root/data/configs/home.json"
-"$ctl" view home | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["name"] == "仅修改元数据" and d["url"] == "http://example.invalid/changed"'
+"$ctl" view home | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["name"] == "仅修改元数据" and d["url"] == "http://example.invalid/changed" and d["content"] == {"edited": True}'
 if "$ctl" edit home Second http://example.invalid/changed > "$root/result"; then echo 'duplicate edit name accepted' >&2; exit 1; fi
 python3 -c 'from pathlib import Path; p=Path("'$root'/state/client.log"); p.write_text("\n".join(map(str,range(520)))+"\n")'
 "$ctl" trim-logs

@@ -7,7 +7,7 @@ UPLOADS=/var/run/singbox/uploads
 MAX=10485760
 if [ "${1:-}" = list ]; then
  cat <<'JSON'
-{"status":{},"profiles":{},"view":{"id":""},"edit":{"id":"","name":"","url":""},"logs":{},"log_write":{"message":""},"log_clear":{"kind":""},"download":{"id":"","name":"","url":"","replace":0},"update":{"id":""},"select":{"id":"","apply":0},"start":{},"stop":{},"restart":{},"delete":{"id":""},"settings":{"auto":0,"times":"","delay":0,"panel":"","boot":0},"upload_begin":{},"upload_chunk":{"token":"","data":""},"upload_finish":{"token":"","id":"","name":"","replace":0,"source":"","url":""},"upload_abort":{"token":""}}
+{"status":{},"profiles":{},"view":{"id":""},"edit":{"id":"","name":"","url":""},"logs":{},"log_write":{"level":"","message":""},"log_clear":{"kind":""},"download":{"id":"","name":"","url":"","replace":0},"update":{"id":""},"select":{"id":"","apply":0},"start":{},"stop":{},"restart":{},"delete":{"id":""},"settings":{"auto":0,"times":"","delay":0,"panel":"","boot":0},"upload_begin":{},"upload_chunk":{"token":"","data":""},"upload_finish":{"token":"","id":"","name":"","replace":0,"source":"","url":""},"upload_abort":{"token":""}}
 JSON
  exit 0
 fi
@@ -32,7 +32,7 @@ case "${2:-}" in
  view) "$CTL" view "$(arg id)" || :;;
  edit) "$CTL" edit "$(arg id)" "$(arg name)" "$(arg url)" || :;;
  logs) "$CTL" logs || :;;
- log_write) "$CTL" log-write "$(arg message)" || :;;
+ log_write) "$CTL" log-write "$(arg level)" "$(arg message)" || :;;
  log_clear) "$CTL" log-clear "$(arg kind)" || :;;
  download) "$CTL" download "$(arg id)" "$(arg name)" "$(arg url)" "$(arg replace)" || :;;
  update) "$CTL" update "$(arg id)" || :;;
@@ -52,9 +52,9 @@ case "${2:-}" in
   [ -f "$file" ] && [ ! -L "$file" ] || error '上传不存在'
   data=$(arg data)
   [ ${#data} -le 65536 ] || error '分块过大'
-  case "$data" in *[!A-Za-z0-9+/=]*|'') error '上传编码无效';; esac
+  [ -n "$data" ] || error '上传分块为空'
   [ "$(( $(wc -c < "$file") + ${#data} ))" -le "$((MAX * 2))" ] || error '配置超过 10 MiB'
-  printf '%s' "$data" | base64 -d >> "$file" 2>/dev/null || error '上传编码无效'
+  printf '%s' "$data" >> "$file"
   [ "$(wc -c < "$file")" -le "$MAX" ] || { rm -f "$file"; error '配置超过 10 MiB'; }
   printf '{"ok":true}\n';;
  upload_finish)

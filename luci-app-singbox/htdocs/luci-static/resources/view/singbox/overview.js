@@ -5,14 +5,27 @@
 'require poll';
 
 const methods = {};
-const params = { view: ['id'], edit: ['id','name','url'], log_write: ['message'], log_clear: ['kind'], download: ['id','name','url','replace'], update: ['id'], delete: ['id'], select: ['id','apply'], settings: ['auto','times','delay','panel','boot'], upload_chunk: ['token','data'], upload_finish: ['token','id','name','replace','source','url'], upload_abort: ['token'] };
+const params = { view: ['id'], edit: ['id','name','url'], log_write: ['level','message'], log_clear: ['kind'], download: ['id','name','url','replace'], update: ['id'], delete: ['id'], select: ['id','apply'], settings: ['auto','times','delay','panel','boot'], upload_chunk: ['token','data'], upload_finish: ['token','id','name','replace','source','url'], upload_abort: ['token'] };
 for (const method of ['status','profiles','view','edit','logs','log_write','log_clear','download','update','select','start','stop','restart','delete','settings','upload_begin','upload_chunk','upload_finish','upload_abort'])
  methods[method] = rpc.declare({ object: 'singbox', method, params: params[method] || [] });
+const LEVELS = ['trace','debug','info','warn','error','fatal','panic'];
+const LEVEL_RANK = Object.fromEntries(LEVELS.map((name, index) => [name, index]));
+const CLIENT_LEVEL_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \| (trace|debug|info|warn|error|fatal|panic) \|/i;
+const CORE_LEVEL_RE = /^(?:[-+]\d{4}\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+)?(trace|debug|info|warn|error|fatal|panic)[\[\s]/i;
+const GREEN_BUTTON = 'background:#bbf7d0;color:#166534;border-color:#86efac';
 const btn = (label, click) => E('button', { 'class':'btn cbi-button', 'type':'button', click }, label);
 const row = (label, field) => E('div', { 'class':'cbi-value' }, [E('label', { 'class':'cbi-value-title' }, label), E('div', { 'class':'cbi-value-field' }, field)]);
 const modalField = (label, field) => E('div', { style:'display:flex;flex-direction:column;gap:6px;margin-bottom:16px;width:100%' }, [E('label', { style:'font-weight:600' }, label), field]);
-const decode = data => new TextDecoder().decode(Uint8Array.from(atob(data || ''), ch => ch.charCodeAt(0)));
-const pretty = data => JSON.stringify(JSON.parse(data), null, 2);
+const normalizeLevel = value => { const level = String(value || '').toLowerCase(); return level === 'warning' ? 'warn' : LEVELS.includes(level) ? level : 'info'; };
+const pretty = data => JSON.stringify(typeof data === 'string' ? JSON.parse(data) : data, null, 2);
+const stripAnsi = line => line.replace(/\x1b\[[0-9;]*m/g, '').replace(/\[[0-9;]*m/g, '');
+const ensureStyle = (id, css) => {
+ if (document.getElementById(id)) return;
+ const style = E('style', { id }); style.textContent = css; document.head.appendChild(style);
+};
+const VIEW_MODAL_CSS = '.modal.singbox-view-modal{box-sizing:border-box;width:min(960px,92vw,164vh);max-width:none;aspect-ratio:16/9;max-height:92vh;display:flex;flex-direction:column;flex-wrap:nowrap;align-items:stretch;overflow:hidden}'
+ + '.modal.singbox-view-modal>h4{flex:0 0 auto;margin:0 0 12px 0;max-width:100%}'
+ + '.modal.singbox-view-modal>div{flex:1 1 auto;min-height:0;margin:0;max-width:none}';
 
 return view.extend({
  load: () => Promise.all([methods.status(), methods.profiles()]),
@@ -25,30 +38,44 @@ return view.extend({
   const table = E('div', { style:'overflow-x:auto' }, E('table', { 'class':'table', style:'width:100%;table-layout:fixed;text-align:center' }, [
    E('thead', {}, E('tr', {}, ['名称','类型','最近更新','操作'].map(x => E('th', { style:'text-align:center' }, x)))), this.profileRows
   ]));
-  this.logText = E('pre', { style:'height:360px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#1e1e1e;color:#ddd;padding:12px' });
-  this.logLevel = E('select', { 'class':'cbi-input-select', change:() => this.renderLogs() }, ['全部','trace','debug','info','warn','error','fatal','panic'].map(x => E('option', { value:x }, x)));
-  this.coreLevel = E('select', { 'class':'cbi-input-select', change:() => this.setCoreLevel() }, ['trace','debug','info','warn','error','fatal','panic'].map(x => E('option', { value:x }, x)));
-  this.logLevel.value = '全部'; this.logKind = 'client'; this.logData = { client:'', core:'' };
+  this.logText = E('pre', { style:'box-sizing:border-box;width:100%;height:360px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;color:#111827;border:1px solid #cbd5e1;border-radius:8px;padding:12px;margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.5' });
+  this.clientLevel = E('select', { 'class':'cbi-input-select', change:() => this.renderLogs() }, LEVELS.map(x => E('option', { value:x }, x)));
+  this.coreLevel = E('select', { 'class':'cbi-input-select', change:() => this.setCoreLevel() }, LEVELS.map(x => E('option', { value:x }, x)));
+  this.clientLevel.value = 'info'; this.coreLevel.value = 'info'; this.coreLevel.disabled = true;
+  this.logKind = 'client'; this.logData = { client:'', core:'' };
+  const levelLabelStyle = 'display:inline-flex;align-items:center;gap:6px';
+  this.clientLevelLabel = E('label', { style:levelLabelStyle }, ['客户端日志级别 ', this.clientLevel]);
+  this.coreLevelLabel = E('label', { style:levelLabelStyle }, ['内核日志级别 ', this.coreLevel]);
   this.logButtons = { client:btn('客户端日志', () => this.selectLog('client')), core:btn('内核日志', () => this.selectLog('core')) };
   const logTabs = E('div', { style:'display:flex;gap:8px;margin-bottom:12px' }, Object.values(this.logButtons));
+  const logToolbar = E('div', { style:'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px' }, [
+   this.clientLevelLabel, this.coreLevelLabel,
+   btn('滚动到顶部', () => this.logText.scrollTop = 0), btn('滚动到底部', () => this.logText.scrollTop = this.logText.scrollHeight), btn('清空日志', () => this.clearLog())
+  ]);
+  const addProfile = btn('新增配置', () => this.profileModal()); addProfile.style.cssText = GREEN_BUTTON;
   this.tabs = {
    start: E('div', { 'class':'cbi-section' }, [row('启动配置', this.profileSelect), row('启用定时更新', this.auto), row('Cron 表达式', E('div', {}, [this.times, this.last]))]),
-   profiles: E('div', { 'class':'cbi-section' }, [btn('新增配置', () => this.profileModal()), table]),
+   profiles: E('div', { 'class':'cbi-section' }, [addProfile, table]),
    boot: E('div', { 'class':'cbi-section' }, [row('开机自启', this.boot), row('启动延迟（秒）', this.delay)]),
-   logs: E('div', { 'class':'cbi-section' }, [logTabs, E('div', { style:'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px' }, [
-    E('label', {}, ['内核日志级别 ', this.coreLevel]), E('label', {}, ['显示级别 ', this.logLevel]), btn('滚动到顶部', () => this.logText.scrollTop = 0), btn('滚动到底部', () => this.logText.scrollTop = this.logText.scrollHeight), btn('清空日志', () => this.clearLog())
-   ]), this.logText])
+   logs: E('div', { 'class':'cbi-section', style:'padding:1rem' }, [logTabs, logToolbar, this.logText])
   };
   this.tabButtons = {}; const tabBar = E('div', { 'class':'cbi-tabmenu', style:'display:flex;gap:8px;flex-wrap:wrap;margin:1rem 0' });
   for (const [key,label] of [['start','首页'],['profiles','配置管理'],['boot','开机自启'],['logs','日志']]) {
    const b = btn(label, () => this.showTab(key)); this.tabButtons[key] = b; tabBar.appendChild(b);
   }
-  this.startButton = btn('启动', () => this.action('start')); this.startButton.style.cssText = 'background:#2563eb;color:#fff;border-color:#2563eb';
-  this.stopButton = btn('停止', () => this.action('stop')); this.stopButton.style.cssText = 'background:#dc2626;color:#fff;border-color:#dc2626';
-  this.restartButton = btn('重启', () => this.action('restart', true)); this.restartButton.style.cssText = 'background:#222;color:#fff;border-color:#222';
-  const root = E('div', { 'class':'cbi-map' }, [E('h2', 'SingBox'), E('div', { 'class':'cbi-section' }, [E('h3','运行状态'), this.stateLine,
-   this.startButton, this.stopButton, this.restartButton, btn('打开官方面板', () => this.openPanel('official')), btn('打开 Clash 面板', () => this.openPanel('clash'))]),
-   tabBar, ...Object.values(this.tabs)]);
+  this.startButton = btn('启动', () => this.action('start')); this.startButton.style.cssText = 'margin:0;background:#2563eb;color:#fff;border-color:#2563eb';
+  this.stopButton = btn('停止', () => this.action('stop')); this.stopButton.style.cssText = 'margin:0;background:#dc2626;color:#fff;border-color:#dc2626';
+  this.restartButton = btn('重启', () => this.action('restart', true)); this.restartButton.style.cssText = 'margin:0;background:#222;color:#fff;border-color:#222';
+  const officialButton = btn('打开官方面板', () => this.openPanel('official')); officialButton.style.margin = '0';
+  const clashButton = btn('打开 Clash 面板', () => this.openPanel('clash')); clashButton.style.margin = '0';
+  const statusActions = E('div', { style:'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px' }, [
+   this.startButton, this.stopButton, this.restartButton, officialButton, clashButton
+  ]);
+  const statusSection = E('div', { 'class':'cbi-section' }, [
+   E('h3', { style:'padding:1rem 1.1rem .75rem 1.1rem' }, '运行状态'),
+   E('div', { style:'padding:0 1.1rem 1rem 1.1rem' }, [this.stateLine, statusActions])
+  ]);
+  const root = E('div', { 'class':'cbi-map' }, [E('h2', 'SingBox'), statusSection, tabBar, ...Object.values(this.tabs)]);
   this.showTab('start'); this.selectLog('client'); this.refresh(data[0], data[1]);
   this._poller = () => Promise.all([methods.status(), methods.profiles()]).then(async values => {
    if (!root.isConnected) { poll.remove(this._poller); return; }
@@ -57,9 +84,9 @@ return view.extend({
   }); poll.add(this._poller, 3);
   return root;
  },
- log: function(message) {
+ log: function(message, level) {
   const clean = String(message || '操作完成').slice(0,300);
-  methods.log_write(clean).catch(() => {});
+  methods.log_write(normalizeLevel(level), clean).catch(() => {});
   if (this.activeTab === 'logs') this.loadLogs();
  },
  showTab: function(key) {
@@ -79,30 +106,61 @@ return view.extend({
    this.logButtons[name].style.fontWeight = selected ? '700' : '';
    this.logButtons[name].style.borderBottom = selected ? '3px solid #111' : '3px solid transparent';
   }
+  this.clientLevelLabel.style.display = kind === 'client' ? '' : 'none';
+  this.coreLevelLabel.style.display = kind === 'core' ? '' : 'none';
   this.renderLogs();
  },
  loadLogs: async function() {
-  try { const r = await methods.logs(); if (r && r.ok) { this.logData = { client:decode(r.client), core:decode(r.core) }; this.renderLogs(); } } catch (_) {}
+  try { const r = await methods.logs(); if (r && r.ok) { this.logData = { client:r.client || '', core:r.core || '' }; this.renderLogs(); } } catch (_) {}
  },
  renderLogs: function() {
-  const lines = (this.logData[this.logKind] || '').split('\n'); const level = this.logKind === 'core' ? this.logLevel.value : '全部';
-  this.logText.textContent = lines.filter(line => level === '全部' || new RegExp('(?:^|[\\s\\[|])' + level + '(?:[\\s\\]|:])','i').test(line)).join('\n');
-  this.logLevel.disabled = this.logKind !== 'core';
+  const isCore = this.logKind === 'core';
+  const threshold = LEVEL_RANK[normalizeLevel(isCore ? this.coreLevel.value : this.clientLevel.value)];
+  let current = LEVEL_RANK.info;
+  const lines = [];
+  for (const raw of (this.logData[this.logKind] || '').split('\n')) {
+   const line = stripAnsi(raw);
+   let rank;
+   if (isCore) {
+    const match = line.match(CORE_LEVEL_RE);
+    if (match) current = LEVEL_RANK[match[1].toLowerCase()];
+    rank = current;
+   } else {
+    const match = line.match(CLIENT_LEVEL_RE);
+    rank = match ? LEVEL_RANK[match[1].toLowerCase()] : LEVEL_RANK.info;
+   }
+   if (rank >= threshold) lines.push(line);
+  }
+  const next = lines.join('\n');
+  if (next === this.logText.textContent) return;
+  const atBottom = this.logText.scrollTop + this.logText.clientHeight >= this.logText.scrollHeight - 24;
+  const scrollTop = this.logText.scrollTop;
+  this.logText.textContent = next;
+  this.logText.scrollTop = atBottom ? this.logText.scrollHeight : scrollTop;
  },
  clearLog: async function() { const r = await methods.log_clear(this.logKind); if (r && r.ok) { this.logData[this.logKind] = ''; this.renderLogs(); } },
  loadCoreLevel: async function() {
-  if (!this.state.selected) { this.coreLevel.disabled = true; return; }
-  try { const r = await methods.view(this.state.selected); if (r && r.ok) { const config = JSON.parse(decode(r.content)); this.coreLevel.value = (config.log && config.log.level) || 'info'; this.coreLevel.disabled = false; } } catch (_) {}
+  if (!this.state.selected) { this.coreLevel.value = 'info'; this.coreLevel.disabled = true; this.renderLogs(); return; }
+  try {
+   const r = await methods.view(this.state.selected);
+   if (r && r.ok) {
+    const config = r.content || {};
+    this.coreLevel.value = normalizeLevel(config.log && config.log.level);
+    this.coreLevel.disabled = false;
+    this.renderLogs();
+   }
+  } catch (_) {}
  },
  setCoreLevel: async function() {
   if (!this.state.selected || this.busy) return;
+  const level = normalizeLevel(this.coreLevel.value);
   this.setBusy(true);
   try {
    const r = await methods.view(this.state.selected); if (!r || !r.ok) throw new Error(r && r.error || '读取配置失败');
-   const config = JSON.parse(decode(r.content)); config.log = config.log || {}; config.log.level = this.coreLevel.value;
+   const config = r.content || {}; config.log = config.log || {}; config.log.level = level;
    const saved = await this.uploadText(JSON.stringify(config, null, 2), r.id, r.name, r.source, r.url, true);
-   this.log(saved.message || '内核日志级别已保存'); this.refresh(await methods.status(), await methods.profiles());
-  } catch (e) { this.log(e.message || String(e)); } finally { this.setBusy(false); }
+   this.log(saved.message || '内核日志级别已保存'); this.refresh(await methods.status(), await methods.profiles()); this.renderLogs();
+  } catch (e) { this.log(e.message || String(e), 'error'); await this.loadCoreLevel(); } finally { this.setBusy(false); }
  },
  refresh: function(state, list, polling) {
   if (!state || !state.ok) return; this.state = state; this.profiles = list.profiles || [];
@@ -138,22 +196,32 @@ return view.extend({
   if (this.busy) return null; this.setBusy(true);
   try { const result = await methods[method].apply(null, args || []); if (!result || !result.ok) throw new Error(result && result.error || '操作失败');
    this.log(result.message); this.refresh(await methods.status(), await methods.profiles()); return result;
-  } catch (e) { this.log(e.message || String(e)); return null; } finally { this.setBusy(false); }
+  } catch (e) { this.log(e.message || String(e), 'error'); return null; } finally { this.setBusy(false); }
  },
  action: function(method, confirm) { if (confirm && !window.confirm('此操作可能影响网络连接，确定继续？')) return; return this.call(method); },
  select: function() {
-  const id = this.profileSelect.value; if (!id) { this.log('请先选择配置'); return null; }
+  const id = this.profileSelect.value; if (!id) { this.log('请先选择配置', 'warn'); return null; }
   const changing = this.state.state === 'running' && this.state.actual !== id;
   if (changing && !window.confirm('切换运行配置将重启 sing-box，确定继续？')) return null;
   return this.call('select', [id, changing ? 1 : 0]);
  },
  uploadText: async function(text, id, name, source, url, replace) {
-  const bytes = new TextEncoder().encode(text); if (bytes.length > 10485760) throw new Error('配置超过 10 MiB');
+  text = String(text).replace(/[\r\n]+$/, '');
+  if (new TextEncoder().encode(text).length > 10485760) throw new Error('配置超过 10 MiB');
   let token; try {
    let r = await methods.upload_begin(); if (!r || !r.ok) throw new Error(r && r.error || '上传失败'); token = r.token;
-   for (let offset = 0; offset < bytes.length; offset += 32768) {
-    let binary = ''; for (const b of bytes.slice(offset, offset + 32768)) binary += String.fromCharCode(b);
-    r = await methods.upload_chunk(token, btoa(binary)); if (!r || !r.ok) throw new Error(r && r.error || '上传失败');
+   let offset = 0;
+   while (offset < text.length) {
+    let end = Math.min(offset + 8192, text.length);
+    if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+    while (end > offset && (text[end - 1] === '\n' || text[end - 1] === '\r')) end--;
+    if (end === offset) {
+     end = Math.min(offset + 8192, text.length);
+     while (end < text.length && (text[end - 1] === '\n' || text[end - 1] === '\r')) end++;
+    }
+    if (end === offset) break;
+    r = await methods.upload_chunk(token, text.slice(offset, end)); if (!r || !r.ok) throw new Error(r && r.error || '上传失败');
+    offset = end;
    }
    r = await methods.upload_finish(token, id || '', name, replace ? 1 : 0, source, url || '');
    if (!r || !r.ok) throw new Error(r && r.error || '保存失败'); token = null; return r;
@@ -163,18 +231,20 @@ return view.extend({
   let detail = null;
   if (profile) {
    detail = await methods.view(profile.id);
-   if (!detail || !detail.ok) { this.log(detail && detail.error || '读取配置失败'); return; }
+   if (!detail || !detail.ok) { this.log(detail && detail.error || '读取配置失败', 'error'); return; }
   }
   const close = btn('关闭', () => ui.hideModal());
   const footer = buttons => E('div', { style:'display:flex;justify-content:flex-end;gap:8px;margin-top:18px' }, buttons);
   const frame = children => E('div', { style:'width:100%;max-width:760px;box-sizing:border-box' }, children);
   if (readOnly) {
-   let content = decode(detail.content);
-   try { content = pretty(content); } catch (_) {}
-   ui.showModal('查看配置', [frame([
-    E('pre', { style:'box-sizing:border-box;width:100%;height:60vh;min-height:280px;overflow:auto;white-space:pre;tab-size:2;background:#1e1e1e;color:#eee;padding:16px;margin:0' }, content),
-    footer([close])
-   ])]);
+   let content = '';
+   try { content = pretty(detail.content) || ''; } catch (_) { content = typeof detail.content === 'string' ? detail.content : JSON.stringify(detail.content ?? '', null, 2); }
+   const pre = E('pre', { style:'box-sizing:border-box;width:100%;flex:1 1 auto;min-height:0;overflow:auto;white-space:pre;tab-size:2;background:#fff;color:#111827;border:1px solid #cbd5e1;border-radius:8px;padding:16px;margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.5' });
+   pre.textContent = content;
+   const foot = footer([close]); foot.style.marginTop = '0';
+   const body = E('div', { style:'display:flex;flex-direction:column;gap:12px;width:100%;box-sizing:border-box' }, [pre, foot]);
+   ensureStyle('singbox-view-modal-style', VIEW_MODAL_CSS);
+   ui.showModal('查看配置', [body], 'singbox-view-modal');
    return;
   }
   const inputStyle = 'box-sizing:border-box;width:100%;max-width:none';
@@ -190,6 +260,7 @@ return view.extend({
     const r = await this.call('edit', [detail.id, title, detail.source === 'subscription' ? link : '']);
     if (r) ui.hideModal();
    });
+   save.style.cssText = GREEN_BUTTON;
    ui.showModal('编辑配置', [frame([nameField, ...(detail.source === 'subscription' ? [urlField] : []), footer([close, save])])]);
    return;
   }
@@ -217,29 +288,29 @@ return view.extend({
     }
     if (!r || !r.ok) throw new Error(r && r.error || '保存失败');
     this.log(r.message || '配置已保存'); ui.hideModal(); this.refresh(await methods.status(), await methods.profiles());
-   } catch (e) { this.log(e.message || String(e)); }
+   } catch (e) { this.log(e.message || String(e), 'error'); }
   });
-  add.style.cssText = 'background:#16a34a;color:#fff;border-color:#16a34a';
+  add.style.cssText = GREEN_BUTTON;
   ui.showModal('新增配置', [frame([modalField('类型', source), nameField, urlField, fileField, footer([close, add])])]);
  },
  saveSettings: function() {
   const times = this.times.value.trim(), delay = Number(this.delay.value);
-  if (!/^[\d*\/,-]+(?: +[\d*\/,-]+){4}$/.test(times) || !Number.isInteger(delay) || delay < 0 || delay > 300) { this.log('请检查五段 Cron 表达式与启动延迟'); return null; }
+  if (!/^[\d*\/,-]+(?: +[\d*\/,-]+){4}$/.test(times) || !Number.isInteger(delay) || delay < 0 || delay > 300) { this.log('请检查五段 Cron 表达式与启动延迟', 'warn'); return null; }
   return this.call('settings', [this.auto.checked ? 1 : 0, times, delay, this.state.panel_url || '', this.boot.checked ? 1 : 0]);
  },
  handleSave: async function() { if (this.profileSelect.value && this.profileSelect.value !== this.state.selected) { if (!await this.select()) return; } return this.saveSettings(); },
  handleSaveApply: null, handleReset: null,
  openPanel: function(kind) {
-  if (this.state.state !== 'running') { this.log('请先启动内核'); return; }
+  if (this.state.state !== 'running') { this.log('请先启动内核', 'warn'); return; }
   const panels = this.state.panels || {}; let host, port, scheme, path;
-  if (kind === 'official') { if (!panels.official_enabled) { this.log('当前配置未启用官方 API 面板'); return; }
+  if (kind === 'official') { if (!panels.official_enabled) { this.log('当前配置未启用官方 API 面板', 'warn'); return; }
    host = panels.official_listen; port = String(panels.official_port || ''); scheme = panels.official_tls ? 'https' : 'http'; path = '/dashboard/';
-  } else { if (!panels.clash_enabled) { this.log('当前配置未启用 Clash 面板'); return; }
-   const match = String(panels.clash_controller || '').match(/^(\[[0-9a-fA-F:]+\]|[^:/]+):([0-9]+)$/); if (!match) { this.log('Clash 面板监听地址无效'); return; }
+  } else { if (!panels.clash_enabled) { this.log('当前配置未启用 Clash 面板', 'warn'); return; }
+   const match = String(panels.clash_controller || '').match(/^(\[[0-9a-fA-F:]+\]|[^:/]+):([0-9]+)$/); if (!match) { this.log('Clash 面板监听地址无效', 'warn'); return; }
    host = match[1]; port = match[2]; scheme = 'http'; path = '/ui/'; }
-  if (host === '127.0.0.1' || host === '::1' || host === '[::1]') { this.log('面板仅监听路由器本机'); return; }
+  if (host === '127.0.0.1' || host === '::1' || host === '[::1]') { this.log('面板仅监听路由器本机', 'warn'); return; }
   if (host === '0.0.0.0' || host === '::' || host === '[::]') host = window.location.hostname;
-  if (!/^(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+)$/.test(host) || !/^\d+$/.test(port) || +port < 1 || +port > 65535) { this.log('面板监听地址无效'); return; }
+  if (!/^(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+)$/.test(host) || !/^\d+$/.test(port) || +port < 1 || +port > 65535) { this.log('面板监听地址无效', 'warn'); return; }
   window.open(`${scheme}://${host}:${port}${path}`, '_blank', 'noopener,noreferrer');
  }
 });

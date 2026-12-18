@@ -28,10 +28,10 @@ jobs:
       - name: Check archive and payload
         run: |
           sh dist/luci-app-singbox-v0.1.0-arm64.run --check
-          test -s dist/payload/luci-app-singbox-0.1.0-r4.apk
+          test -s dist/payload/luci-app-singbox-0.1.0-r5.apk
           test -s dist/payload/sing-box_1.14.10_openwrt_aarch64_generic.apk
           echo '39d1cfac5cea20e6d7fb33117c3be831a9f714a14881abb1c032e15c54cb1f54  dist/payload/sing-box_1.14.10_openwrt_aarch64_generic.apk' | sha256sum -c -
-          sdk/staging_dir/host/bin/apk adbdump dist/payload/luci-app-singbox-0.1.0-r4.apk > package-metadata.txt
+          sdk/staging_dir/host/bin/apk adbdump dist/payload/luci-app-singbox-0.1.0-r5.apk > package-metadata.txt
           grep -q 'arch: noarch' package-metadata.txt
           grep -q 'pre-upgrade:' package-metadata.txt
           grep -q 'pre-deinstall:' package-metadata.txt

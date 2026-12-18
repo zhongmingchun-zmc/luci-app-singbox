@@ -16,6 +16,28 @@ ACTION=${1:-}
 shift || :
 
 json_quote() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\r/\\r/g; s/\t/\\t/g' | tr -d '\n'; }
+json_file_string() {
+ [ -f "$1" ] || { printf '""'; return; }
+ awk '
+  BEGIN {
+   for (i = 1; i < 32; i++) if (i != 9 && i != 13) ctrl[sprintf("%c", i)] = 1
+   ctrl[sprintf("%c", 127)] = 1
+   printf "\""
+  }
+  {
+   if (NR > 1) printf "%c%c", 92, 110
+   for (i = 1; i <= length($0); i++) {
+    c = substr($0, i, 1)
+    if (c == "\\") printf "%c%c", 92, 92
+    else if (c == "\"") printf "%c%c", 92, 34
+    else if (c == "\r") printf "%c%c", 92, 114
+    else if (c == "\t") printf "%c%c", 92, 116
+    else if (!(c in ctrl)) printf "%s", c
+   }
+  }
+  END { printf "\"" }
+ ' "$1"
+}
 ok() { printf '{"ok":true,"message":"%s"}\n' "$(json_quote "$1")"; }
 fail() {
  case "$ACTION" in update|download|import) [ ! -d "$STATE" ] || record "失败：$1";; esac
@@ -324,16 +346,20 @@ trim_log() {
 log_data() {
  ensure_dirs
  trim_log "$STATE/client.log"; trim_log "$STATE/core.log"
- printf '{"ok":true,"client":"%s","core":"%s"}\n' \
-  "$(base64 < "$STATE/client.log" | tr -d '\n')" "$(base64 < "$STATE/core.log" | tr -d '\n')"
+ printf '{"ok":true,"client":%s,"core":%s}\n' \
+  "$(json_file_string "$STATE/client.log")" "$(json_file_string "$STATE/core.log")"
 }
 view_profile() {
  id=$1; valid_id "$id" && exists "$id" || fail '配置不存在'
  file=$CONFIGS/$id.json
  [ -f "$file" ] && [ ! -L "$file" ] && [ "$(wc -c < "$file")" -le "$MAX" ] || fail '配置文件不可用'
- printf '{"ok":true,"id":"%s","name":"%s","source":"%s","url":"%s","content":"%s"}\n' \
+ kind=$(jsonfilter -i "$file" -t '@' 2>/dev/null)
+ [ "$kind" = object ] || fail '配置文件不是有效的 JSON 对象'
+ printf '{"ok":true,"id":"%s","name":"%s","source":"%s","url":"%s","content":' \
   "$id" "$(json_quote "$(profile "$id" name)")" "$(json_quote "$(profile "$id" source)")" \
-  "$(json_quote "$(profile "$id" url)")" "$(base64 < "$file" | tr -d '\n')"
+  "$(json_quote "$(profile "$id" url)")"
+ cat "$file"
+ printf '}\n'
 }
 edit_profile() {
  id=$1; name=$2; url=$3
@@ -364,9 +390,12 @@ case "$ACTION" in
  logs) log_data;;
  trim-logs) ensure_dirs; trim_log "$STATE/client.log"; trim_log "$STATE/core.log";;
  log-write)
-  ensure_dirs; message=${1:-}; [ "${#message}" -le 300 ] || fail '日志内容过长'
+  ensure_dirs
+  if [ "$#" -ge 2 ]; then level=${1:-info}; message=${2:-}; else level=info; message=${1:-}; fi
+  case "$level" in trace|debug|info|warn|error|fatal|panic) :;; *) level=info;; esac
+  [ "${#message}" -le 300 ] || fail '日志内容过长'
   message=$(printf '%s' "$message" | tr '\r\n' '  ')
-  printf '%s | %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$message" >> "$STATE/client.log"
+  printf '%s | %s | %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$level" "$message" >> "$STATE/client.log"
   trim_log "$STATE/client.log"; ok '已记录';;
  log-clear)
   ensure_dirs
