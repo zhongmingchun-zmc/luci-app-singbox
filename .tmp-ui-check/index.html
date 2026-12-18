@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>SingBox UI check</title>
+<link rel="stylesheet" href="https://192.168.100.1/luci-static/argon/css/cascade.css" onload="window.__cssLoaded=true">
+<style>
+html, body { margin: 0; }
+body { background: #f4f6f9; }
+#maincontent { min-height: 100vh; }
+#modal_overlay { transition: none !important; }
+.btn { transition: none !important; }
+</style>
+</head>
+<body data-page="admin-services-singbox">
+<div id="maincontent"><div class="container"><div id="view"></div></div></div>
+<div id="modal_overlay" tabindex="-1"><div class="modal" role="dialog" aria-modal="true"></div></div>
+<pre id="results" style="position:fixed;left:0;bottom:0;z-index:9999;background:#fff;color:#000;max-height:30vh;overflow:auto;margin:0;padding:8px;font:12px monospace"></pre>
+<script>window.__cssLoaded = false;</script>
+<script>
+const failures = [];
+const notes = [];
+const check = (ok, message) => { (ok ? notes : failures).push((ok ? 'PASS ' : 'FAIL ') + message); };
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+const dom = {
+  elem(node) { return node && typeof node === 'object' && node.nodeType; },
+  append(node, children) {
+    if (!dom.elem(node)) return null;
+    if (Array.isArray(children)) {
+      for (const child of children) {
+        if (dom.elem(child)) node.appendChild(child);
+        else if (child !== null && child !== undefined) node.appendChild(document.createTextNode(`${child}`));
+      }
+      return node.lastChild;
+    } else if (dom.elem(children)) return node.appendChild(children);
+    else if (children !== null && children !== undefined) { node.innerHTML = `${children}`; return node.lastChild; }
+    return null;
+  },
+  attr(node, attrs) {
+    if (!dom.elem(node) || !attrs) return;
+    for (const key of Object.keys(attrs)) {
+      const val = attrs[key];
+      if (val === null || val === undefined) continue;
+      if (typeof val === 'function') node.addEventListener(key, val);
+      else if (typeof val === 'object') node.setAttribute(key, JSON.stringify(val));
+      else node.setAttribute(key, val);
+    }
+  },
+  content(node, children) {
+    while (node.firstChild) node.removeChild(node.firstChild);
+    dom.append(node, children);
+  },
+  create(html, attr, data) {
+    let elem;
+    if (Array.isArray(html)) { elem = document.createDocumentFragment(); html.forEach(h => elem.appendChild(dom.create(h))); }
+    else if (dom.elem(html)) { elem = html; }
+    else if (typeof html === 'string' && html.charAt(0) === '<') { const t = document.createElement('template'); t.innerHTML = html; elem = t.content.firstElementChild; }
+    else elem = document.createElement(html);
+    dom.attr(elem, attr);
+    dom.append(elem, data);
+    return elem;
+  }
+};
+const E = (html, attr, data) => dom.create(html, attr, data);
+const _ = s => s;
+
+const calls = [];
+let uploaded = { token: '', chunks: [] };
+const rpcs = {
+  async status() {
+    return { ok: true, state: 'stopped', selected: 'p1', actual: '', pid: '', version: 'sing-box version 1.14.10', enabled: 0, auto_update: '0', cron: '0 9,19 * * *', delay: '10', panel_url: '', panels: {}, last: '' };
+  },
+  async profiles() {
+    return { ok: true, profiles: [{ id: 'p1', name: '春哥云', source: 'subscription', updated: '2026-12-18 02:32:22' }] };
+  },
+  async view(id) {
+    calls.push(['view', id]);
+    return { ok: true, id: 'p1', name: '春哥云', source: 'subscription', url: 'https://sub.example/x', content: { log: { level: 'info' }, outbounds: [{ type: 'direct', tag: 'direct' }], route: { final: 'direct' } } };
+  },
+  async logs() {
+    return { ok: true,
+      client: '2026-12-18 21:00:00 | info | 普通信息\n2026-12-18 21:00:01 | warn | 警告信息\n2026-12-18 21:00:02 | error | 错误信息\n2026-12-18 21:00:03 | debug | 调试信息\n',
+      core: 'INFO[0000] 启动完成\nDEBUG[0001] 调试输出\nWARN[0002] 警告输出\nERROR[0003] 错误输出\n  continuation line\n' };
+  },
+  async log_write(level, message) { calls.push(['log_write', level, message]); return { ok: true }; },
+  async log_clear(kind) { return { ok: true }; },
+  async edit(id, name, url) { return { ok: true, message: '配置已更新' }; },
+  async upload_begin() { uploaded = { token: 'a'.repeat(32), chunks: [] }; return { ok: true, token: uploaded.token }; },
+  async upload_chunk(token, data) { uploaded.chunks.push(data); return { ok: true }; },
+  async upload_finish(token, id, name, replace, source, url) { return { ok: true, message: '配置已保存' }; },
+  async upload_abort(token) { return { ok: true }; },
+  async download() { return { ok: true, message: '配置已保存' }; },
+  async update() { return { ok: true, message: '已更新' }; },
+  async select() { return { ok: true, message: '启动配置已选择' }; },
+  async settings() { return { ok: true, message: '设置已保存' }; },
+  async start() { return { ok: true, message: '已启动' }; },
+  async stop() { return { ok: true, message: '已停止' }; },
+  async restart() { return { ok: true, message: '已重启' }; },
+  async delete() { return { ok: true, message: '已删除' }; }
+};
+const rpc = { declare: ({ method }) => (...args) => rpcs[method](...args) };
+const poll = { add() {}, remove() {} };
+const view = { extend: obj => obj };
+const ui = {
+  showModal(title, children, ...classes) {
+    const dlg = document.querySelector('#modal_overlay > .modal');
+    dlg.setAttribute('class', 'modal');
+    dlg.classList.add(...classes);
+    dom.content(dlg, dom.create('h4', {}, title));
+    dom.append(dlg, children);
+    document.body.classList.add('modal-overlay-active');
+    return dlg;
+  },
+  hideModal() { document.body.classList.remove('modal-overlay-active'); }
+};
+
+async function run() {
+  for (let i = 0; i < 100 && !window.__cssLoaded; i++) await sleep(50);
+  const src = await (await fetch('../luci-app-singbox/htdocs/luci-static/resources/view/singbox/overview.js')).text();
+  const factory = new Function('view', 'rpc', 'ui', 'poll', 'E', 'window', 'document', 'TextEncoder', src);
+  const def = factory(view, rpc, ui, poll, E, window, document, TextEncoder);
+  const root = def.render(await def.load());
+  document.getElementById('view').appendChild(root);
+  await sleep(100);
+
+  // status alignment
+  const statusH3 = root.querySelector('.cbi-section h3');
+  const stateLine = def.stateLine;
+  const statusStart = def.startButton;
+  const homeTab = def.tabButtons.start;
+  const tabLeft = homeTab.getBoundingClientRect().left;
+  const titleLeft = statusH3.getBoundingClientRect().left + parseFloat(getComputedStyle(statusH3).paddingLeft);
+  check(Math.abs(titleLeft - tabLeft) <= 1, `运行状态标题左对齐首页tab (${titleLeft} vs ${tabLeft})`);
+  check(Math.abs(stateLine.getBoundingClientRect().left - tabLeft) <= 2, `状态文字左对齐首页tab (${stateLine.getBoundingClientRect().left} vs ${tabLeft})`);
+  check(Math.abs(statusStart.getBoundingClientRect().left - tabLeft) <= 2, `操作按钮左对齐首页tab (${statusStart.getBoundingClientRect().left} vs ${tabLeft})`);
+
+  // profiles tab: add button & view modal
+  def.showTab('profiles');
+  const addBtn = [...def.tabs.profiles.querySelectorAll('button')].find(b => b.textContent === '新增配置');
+  check(getComputedStyle(addBtn).backgroundColor === 'rgb(187, 247, 208)', `新增配置按钮淡绿色 (${getComputedStyle(addBtn).backgroundColor})`);
+  await def.profileModal({ id: 'p1', name: '春哥云' }, true);
+  const viewModal = document.querySelector('#modal_overlay > .modal');
+  const pre = viewModal.querySelector('pre');
+  check(viewModal.classList.contains('singbox-view-modal'), '查看弹窗带专用类');
+  check(pre.textContent.includes('"outbounds"') && pre.textContent.includes('\n  "log"'), '查看弹窗显示格式化 JSON 内容');
+  const preStyle = getComputedStyle(pre);
+  check(preStyle.backgroundColor === 'rgb(255, 255, 255)', `查看内容底色白色 (${preStyle.backgroundColor})`);
+  check(parseFloat(preStyle.borderTopWidth) > 0 && preStyle.borderTopStyle !== 'none', `查看内容有边框 (${preStyle.borderTopWidth} ${preStyle.borderTopStyle})`);
+  const mr = viewModal.getBoundingClientRect();
+  const ratio = mr.width / mr.height;
+  check(mr.width > mr.height && Math.abs(ratio - 16 / 9) < 0.03, `查看弹窗横向16:9 (${Math.round(mr.width)}x${Math.round(mr.height)}, ratio ${ratio.toFixed(3)})`);
+
+  // edit modal save button and class reset
+  await def.profileModal({ id: 'p1', name: '春哥云' }, false);
+  const editModal = document.querySelector('#modal_overlay > .modal');
+  const saveBtn = [...editModal.querySelectorAll('button')].find(b => b.textContent === '保存');
+  check(!editModal.classList.contains('singbox-view-modal'), '编辑弹窗不继承查看弹窗尺寸样式');
+  check(getComputedStyle(saveBtn).backgroundColor === 'rgb(187, 247, 208)', `保存按钮淡绿色 (${getComputedStyle(saveBtn).backgroundColor})`);
+  ui.hideModal();
+
+  // logs
+  def.showTab('logs');
+  await sleep(100);
+  check(getComputedStyle(def.logText).backgroundColor === 'rgb(255, 255, 255)', `日志预览底色白色 (${getComputedStyle(def.logText).backgroundColor})`);
+  check(parseFloat(getComputedStyle(def.logText).borderTopWidth) > 0, `日志预览有边框 (${getComputedStyle(def.logText).borderTopWidth})`);
+  check(!root.textContent.includes('显示级别'), '已去掉显示级别');
+  check(def.clientLevelLabel.style.display === '' && def.coreLevelLabel.style.display === 'none', '客户端日志tab显示客户端日志级别');
+  check(def.clientLevel.value === 'info' && def.coreLevel.value === 'info', `默认级别 info (client=${def.clientLevel.value}, core=${def.coreLevel.value})`);
+  check(def.logText.textContent.includes('普通信息') && def.logText.textContent.includes('警告信息') && def.logText.textContent.includes('错误信息') && !def.logText.textContent.includes('调试信息'), '客户端日志按 info 过滤');
+  check(def.clientLevelLabel.textContent.startsWith('客户端日志级别'), '客户端日志级别文案正确');
+
+  def.selectLog('core');
+  check(def.clientLevelLabel.style.display === 'none' && def.coreLevelLabel.style.display === '', '内核日志tab显示内核日志级别');
+  check(def.coreLevelLabel.textContent.startsWith('内核日志级别'), '内核日志级别文案正确');
+  check(def.logText.textContent.includes('启动完成') && def.logText.textContent.includes('警告输出') && def.logText.textContent.includes('错误输出') && !def.logText.textContent.includes('调试输出') && def.logText.textContent.includes('continuation line'), '内核日志按 info 过滤');
+
+  def.selectLog('client');
+  def.clientLevel.value = 'warn'; def.renderLogs();
+  check(!def.logText.textContent.includes('普通信息') && def.logText.textContent.includes('警告信息') && def.logText.textContent.includes('错误信息'), '客户端日志级别独立生效');
+  def.selectLog('core');
+  check(def.coreLevel.value === 'info' && def.logText.textContent.includes('启动完成'), '内核日志级别不受客户端级别影响');
+
+  def.coreLevel.value = 'warn';
+  await def.setCoreLevel();
+  const reconstructed = uploaded.chunks.join('');
+  let parsed = null;
+  try { parsed = JSON.parse(reconstructed); } catch (e) { failures.push('FAIL 上传分块无法还原 JSON: ' + e.message); }
+  check(parsed && parsed.log && parsed.log.level === 'warn', '内核日志级别写入配置');
+  check(uploaded.chunks.length > 0 && uploaded.chunks.every(c => c.length > 0 && !c.endsWith('\n') && !c.endsWith('\r')), `上传分块无尾换行 (${uploaded.chunks.length} chunks)`);
+  check(!def.logText.textContent.includes('启动完成') && def.logText.textContent.includes('警告输出') && def.logText.textContent.includes('错误输出'), '内核日志级别筛选生效');
+  check(def.clientLevel.value === 'warn', '客户端日志级别未被内核设置覆盖');
+
+  const shot = new URLSearchParams(location.search).get('shot');
+  if (shot) {
+    ui.hideModal();
+    if (shot === 'profiles') def.showTab('profiles');
+    if (shot === 'view') { def.showTab('profiles'); await def.profileModal({ id: 'p1', name: '春哥云' }, true); }
+    if (shot === 'edit') { def.showTab('profiles'); await def.profileModal({ id: 'p1', name: '春哥云' }, false); }
+    if (shot === 'logs-client') { def.showTab('logs'); await sleep(100); def.clientLevel.value = 'info'; def.selectLog('client'); }
+    if (shot === 'logs-core') { def.showTab('logs'); await sleep(100); def.coreLevel.value = 'info'; def.selectLog('core'); }
+    if (shot === 'status') def.showTab('start');
+    document.getElementById('results').style.display = 'none';
+  }
+
+  document.getElementById('results').textContent = [...notes, ...failures].join('\n');
+  document.body.dataset.testStatus = failures.length ? 'failed' : 'passed';
+  document.title = failures.length ? `FAILED (${failures.length})` : 'PASSED';
+}
+run().catch(err => {
+  failures.push('FAIL exception: ' + (err && err.stack || err));
+  document.getElementById('results').textContent = [...notes, ...failures].join('\n');
+  document.body.dataset.testStatus = 'failed';
+});
+</script>
+</body>
+</html>
