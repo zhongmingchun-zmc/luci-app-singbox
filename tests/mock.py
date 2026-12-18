@@ -21,7 +21,7 @@ if name == 'uci':
     args = [x for x in sys.argv[1:] if x != '-q']
     command = args[0]
     if command == 'get':
-        key = args[1].replace('singbox-lite.', '', 1)
+        key = args[1].replace('singbox.', '', 1)
         value = load().get(key)
         if value is None:
             sys.exit(1)
@@ -29,10 +29,10 @@ if name == 'uci':
     elif command == 'set':
         key, value = args[1].split('=', 1)
         data = load()
-        data[key.replace('singbox-lite.', '', 1)] = value
+        data[key.replace('singbox.', '', 1)] = value
         save(data)
     elif command == 'delete':
-        key = args[1].replace('singbox-lite.', '', 1)
+        key = args[1].replace('singbox.', '', 1)
         data = load()
         for item in list(data):
             if item == key or item.startswith(key + '.'):
@@ -67,7 +67,7 @@ elif name == 'jsonfilter':
         print(str(value).lower() if isinstance(value, bool) else value)
 elif name == 'ubus':
     pid = (root / 'pid').read_text().strip() if (root / 'pid').exists() else ''
-    print(json.dumps({'singbox-lite': {'instances': {'main': {'pid': int(pid)}}}} if pid else {'singbox-lite': {'instances': {}}}))
+    print(json.dumps({'singbox': {'instances': {'main': {'pid': int(pid)}}}} if pid else {'singbox': {'instances': {}}}))
 elif name == 'sing-box':
     if sys.argv[1] == 'version':
         print('sing-box version 1.14.9')

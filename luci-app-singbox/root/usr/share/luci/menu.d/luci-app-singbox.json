@@ -1,8 +1,8 @@
 {
- "admin/services/singbox-lite": {
+ "admin/services/singbox": {
   "title": "SingBox",
   "order": 75,
-  "action": { "type": "view", "path": "singbox-lite/overview" },
+  "action": { "type": "view", "path": "singbox/overview" },
   "depends": { "acl": [ "luci-app-singbox" ] }
  }
 }

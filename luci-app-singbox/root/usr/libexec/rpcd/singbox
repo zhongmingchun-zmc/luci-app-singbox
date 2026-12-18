@@ -2,8 +2,8 @@
 # Restricted ubus API. The only executable behind this object is control.sh.
 set -u
 umask 077
-CTL=/usr/libexec/singbox-lite/control.sh
-UPLOADS=/var/run/singbox-lite/uploads
+CTL=/usr/libexec/singbox/control.sh
+UPLOADS=/var/run/singbox/uploads
 MAX=10485760
 if [ "${1:-}" = list ]; then
  cat <<'JSON'
@@ -12,7 +12,7 @@ JSON
  exit 0
 fi
 [ "${1:-}" = call ] || exit 1
-input=$(mktemp /tmp/sbl-rpc.XXXXXX) || exit 1
+input=$(mktemp /tmp/sb-rpc.XXXXXX) || exit 1
 trap 'rm -f "$input"' EXIT HUP INT TERM
 cat > "$input"
 arg() { jsonfilter -i "$input" -e "@.$1" 2>/dev/null || :; }
@@ -20,11 +20,11 @@ error() { printf '{"ok":false,"error":"%s"}\n' "$1"; exit 0; }
 valid_token() { case "$1" in ''|*[!a-f0-9]*) return 1;; esac; [ ${#1} -eq 32 ]; }
 upload_lock() {
  n=0
- while ! mkdir /var/run/singbox-lite/lock 2>/dev/null; do
+ while ! mkdir /var/run/singbox/lock 2>/dev/null; do
   n=$((n+1)); [ "$n" -lt 30 ] || error '操作繁忙，请稍后重试'
   sleep 1
  done
- trap 'rmdir /var/run/singbox-lite/lock 2>/dev/null || :; rm -f "$input"' EXIT HUP INT TERM
+ trap 'rmdir /var/run/singbox/lock 2>/dev/null || :; rm -f "$input"' EXIT HUP INT TERM
 }
 case "${2:-}" in
  status) "$CTL" status || :;;
@@ -36,7 +36,7 @@ case "${2:-}" in
  delete) "$CTL" delete "$(arg id)" || :;;
  settings) "$CTL" apply-settings "$(arg auto)" "$(arg times)" "$(arg delay)" "$(arg panel)" "$(arg boot)" || :;;
  upload_begin)
-  mkdir -p "$UPLOADS"; chmod 700 /var/run/singbox-lite "$UPLOADS"
+  mkdir -p "$UPLOADS"; chmod 700 /var/run/singbox "$UPLOADS"
   token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   ( set -C; : > "$UPLOADS/$token" ) 2>/dev/null || error '创建上传失败'
   printf '{"ok":true,"token":"%s"}\n' "$token";;

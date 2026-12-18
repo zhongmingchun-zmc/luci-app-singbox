@@ -11,7 +11,7 @@
 - 可用的软件源需提供 `luci-base`、`rpcd`、`jsonfilter`、`curl`、`ca-bundle`，以及官方核心 APK 声明的 `firewall4`、`kmod-inet-diag`、`kmod-nft-queue`、`kmod-tun`。安装脚本不会跳过依赖验证。
 - 含 TUN 的配置还需要固件提供相应内核模块、权限和网络环境。插件不自动设置防火墙、DNS、路由或 TUN。
 - R3S 上使用 `auto_route` 的用户配置已通过加入 `auto_redirect: true` 恢复直连和代理访问；这是用户 JSON 中的设置，插件不会自动注入。
-- 订阅必须返回完整、可独立运行的 sing-box JSON；不支持 Clash YAML、Base64 节点列表、节点 URI 或订阅转换。相对资源路径以 `/etc/singbox-lite` 为工作目录。首次下载和故障时，请确保路由器自身仍有可用的 HTTP 或 HTTPS 网络路径。
+- 订阅必须返回完整、可独立运行的 sing-box JSON；不支持 Clash YAML、Base64 节点列表、节点 URI 或订阅转换。相对资源路径以 `/etc/singbox` 为工作目录。首次下载和故障时，请确保路由器自身仍有可用的 HTTP 或 HTTPS 网络路径。
 
 若设备原来运行 MoMo、OpenClash 或其他 sing-box 服务，请先由用户自行停止旧服务并检查规则清理，再启动本插件。插件检测到其他代理进程时会拒绝启动，不会停止其他服务。
 
@@ -34,21 +34,21 @@ SDK_DIR=/path/to/openwrt-sdk-25.12.6-rockchip-armv8 ./scripts/build-run.sh
 sh /tmp/luci-app-singbox-v0.1.0-arm64.run
 ```
 
-若设备已安装旧包 `luci-app-singbox-lite`，新版 `.run` 会备份 `/etc/config/singbox-lite`、记录本插件的运行与自启状态，移除旧包后安装新包并恢复设置；迁移过程会短暂停止本插件服务。旧版自定义多时段设置无法无损转换为单条 Cron 表达式时，会暂停自动更新并提示重新设置。此迁移待 R3S 真机验收。
+若设备上已有旧版服务和配置（`singbox-lite`），新版 `.run` 会复制其配置、备份、UCI 设置，记录运行与自启状态，安装新版后清理旧路径；已安装的旧版包会在安装前卸载。迁移会短暂停止服务。旧版自定义多时段设置无法无损转换为单条 Cron 表达式时，自动更新会暂停。迁移待 R3S 真机验收。
 
-随后打开 **服务 → SingBox**。运行状态逐行显示；“未运行”为红色，“运行中”为绿色，启动、停止、重启按钮分别为蓝、红、黑色。下方依次为“启动”“配置管理”“开机自启”标签。启动页可选择配置，并在选择框旁上传本地 `.json`；配置管理页底部列出所有配置的名称、类型、最近更新时间及逐条“更新”“删除”操作。本地导入配置不能更新，已选中或正在运行的配置不能删除。填写名称与 HTTP/HTTPS 订阅 URL 后可下载配置。名称为必填项，空白时输入框标红；配置 ID 由后台生成并在界面隐藏。重复名称会要求确认替换。下载内容仍须通过 JSON 与 `sing-box check` 校验后才会保存，失败时保留旧文件。右下角 LuCI 保存按钮保存设置和启动配置选择，但不会启动服务；运行中切换配置会要求确认并重启。定时更新默认关闭，使用五段 Cron 表达式，例如 `0 9,19 * * *`。启动时从实际运行的 JSON 中读取官方 API dashboard 与 Clash API 监听设置；两个面板按钮分别打开 `/dashboard/` 和 `/ui/`。若 API 仅监听路由器的 `127.0.0.1`，LAN 浏览器无法直连，页面会提示。软件包名为 `luci-app-singbox`；系统内部仍使用 `singbox-lite` 服务与 UCI 标识，以保留已有配置。
+随后打开 **服务 → SingBox**。运行状态逐行显示；“未运行”为红色，“运行中”为绿色，启动、停止、重启按钮分别为蓝、红、黑色。下方依次为“启动”“配置管理”“开机自启”标签。启动页可选择配置，并在选择框旁上传本地 `.json`；配置管理页底部列出所有配置的名称、类型、最近更新时间及逐条“更新”“删除”操作。本地导入配置不能更新，已选中或正在运行的配置不能删除。填写名称与 HTTP/HTTPS 订阅 URL 后可下载配置。名称为必填项，空白时输入框标红；配置 ID 由后台生成并在界面隐藏。重复名称会要求确认替换。下载内容仍须通过 JSON 与 `sing-box check` 校验后才会保存，失败时保留旧文件。右下角 LuCI 保存按钮保存设置和启动配置选择，但不会启动服务；运行中切换配置会要求确认并重启。定时更新默认关闭，使用五段 Cron 表达式，例如 `0 9,19 * * *`。启动时从实际运行的 JSON 中读取官方 API dashboard 与 Clash API 监听设置；两个面板按钮分别打开 `/dashboard/` 和 `/ui/`。若 API 仅监听路由器的 `127.0.0.1`，LAN 浏览器无法直连，页面会提示。软件包名为 `luci-app-singbox`，服务和 UCI 标识均为 `singbox`。
 
 运行状态来自本插件的 procd 实例 PID；“运行中”只表示进程存活，不表示代理已连通。页面仅显示最近操作摘要。系统日志可在 LuCI 系统日志中查看，但插件不写订阅 URL、节点密码或配置内容。配置文件和 UCI 元数据限 root 读取。
 
 ## 数据、卸载与恢复
 
-- 原始配置：`/etc/singbox-lite/configs/<id>.json`。
-- 最近一份有效备份：`/etc/singbox-lite/backups/<id>.json`。
-- 订阅元数据及设置：`/etc/config/singbox-lite`。
-- 临时上传、锁、运行状态：`/var/run/singbox-lite`。
+- 原始配置：`/etc/singbox/configs/<id>.json`。
+- 最近一份有效备份：`/etc/singbox/backups/<id>.json`。
+- 订阅元数据及设置：`/etc/config/singbox`。
+- 临时上传、锁、运行状态：`/var/run/singbox`。
 - 卸载插件：`apk del luci-app-singbox`。包卸载钩子停止本插件服务、取消自启和定时任务；保留用户配置、备份和由官方 APK 安装的独立核心。若也要卸载核心，另执行 `apk del sing-box`。
 
-若更新失败且自动恢复也失败，先在页面停止服务，检查 `/etc/singbox-lite/backups/` 的最近有效文件及用户 JSON 依赖，再手动恢复所需配置并重新启动。不要把包含凭据的文件发到公开 issue。需要彻底删除用户数据时，卸载后由管理员手动删除 `/etc/singbox-lite` 和 `/etc/config/singbox-lite`；这不会删除独立核心。
+若更新失败且自动恢复也失败，先在页面停止服务，检查 `/etc/singbox/backups/` 的最近有效文件及用户 JSON 依赖，再手动恢复所需配置并重新启动。不要把包含凭据的文件发到公开 issue。需要彻底删除用户数据时，卸载后由管理员手动删除 `/etc/singbox` 和 `/etc/config/singbox`；这不会删除独立核心。
 
 ## 验收状态
 

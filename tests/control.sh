@@ -8,9 +8,9 @@ for cmd in uci jsonfilter ubus sing-box init curl pidof; do ln -s "$repo/tests/m
 cat > "$root/uci.json" <<'JSON'
 {"main.active_config":"","main.auto_update":"0","main.update_cron":"0 9,19 * * *","main.startup_delay":"10","main.panel_url":""}
 JSON
-export MOCK_ROOT="$root" SBL_BASE="$root/data" SBL_STATE="$root/state" SBL_UCI="$root/bin/uci" SBL_CORE="$root/bin/sing-box" SBL_INIT="$root/bin/init" SBL_CRON="$root/crontab"
+export MOCK_ROOT="$root" SB_BASE="$root/data" SB_STATE="$root/state" SB_UCI="$root/bin/uci" SB_CORE="$root/bin/sing-box" SB_INIT="$root/bin/init" SB_CRON="$root/crontab"
 PATH="$root/bin:$PATH"; export PATH
-ctl="$repo/luci-app-singbox/root/usr/libexec/singbox-lite/control.sh"
+ctl="$repo/luci-app-singbox/root/usr/libexec/singbox/control.sh"
 printf '{ "outbounds": [] }\n' > "$root/download.json"
 "$ctl" download home Home https://example.invalid/config.json 0 | grep -q '"ok":true'
 cmp "$root/download.json" "$root/data/configs/home.json"
@@ -28,7 +28,7 @@ printf '{"second":true}\n' > "$root/download.json"
 "$ctl" download second Second https://example.invalid/second 0 >/dev/null
 : > "$root/fail-next-restart"
 if "$ctl" select second 1 > "$root/result"; then echo 'failed switch succeeded' >&2; exit 1; fi
-[ "$("$SBL_UCI" get singbox-lite.main.active_config)" = home ]
+[ "$("$SB_UCI" get singbox.main.active_config)" = home ]
 "$ctl" status | grep -q '"actual":"home"'
 printf 'broken' > "$root/download.json"
 printf '{ "outbounds": [] }\n' > "$root/expected.json"
@@ -44,10 +44,10 @@ grep -q '已恢复旧配置' "$root/result"
 "$ctl" update home | grep -q '"ok":true'
 "$ctl" status | grep -q '"state":"stopped"'
 "$ctl" apply-settings 1 '0 9,19 * * *' 10 'http://192.168.1.1:9090/ui/' 0 | grep -q '"ok":true'
-[ "$(grep -c 'singbox-lite-managed' "$root/crontab")" -eq 1 ]
-grep -q '^0 9,19 \* \* \* /usr/libexec/singbox-lite/update.sh' "$root/crontab"
+[ "$(grep -c 'singbox-managed' "$root/crontab")" -eq 1 ]
+grep -q '^0 9,19 \* \* \* /usr/libexec/singbox/update.sh' "$root/crontab"
 "$ctl" apply-settings 1 '*/15 8-18 * * 1-5' 10 '' 0 >/dev/null
-[ "$(grep -c 'singbox-lite-managed' "$root/crontab")" -eq 1 ]
+[ "$(grep -c 'singbox-managed' "$root/crontab")" -eq 1 ]
 "$ctl" apply-settings 1 '0 9,19 * * *' 1 '' 1 >/dev/null
 "$ctl" boot-schedule >/dev/null
 "$ctl" stop >/dev/null

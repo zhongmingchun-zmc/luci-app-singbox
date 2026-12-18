@@ -6,7 +6,7 @@
 
 const methods = {};
 for (const method of ['status', 'profiles', 'download', 'update', 'select', 'start', 'stop', 'restart', 'delete', 'settings', 'upload_begin', 'upload_chunk', 'upload_finish', 'upload_abort'])
-	methods[method] = rpc.declare({ object: 'singbox-lite', method: method, params: method === 'download' ? ['id', 'name', 'url', 'replace'] : method === 'update' || method === 'delete' ? ['id'] : method === 'select' ? ['id', 'apply'] : method === 'settings' ? ['auto', 'times', 'delay', 'panel', 'boot'] : method === 'upload_chunk' ? ['token', 'data'] : method === 'upload_finish' ? ['token', 'id', 'name', 'replace'] : method === 'upload_abort' ? ['token'] : [] });
+	methods[method] = rpc.declare({ object: 'singbox', method: method, params: method === 'download' ? ['id', 'name', 'url', 'replace'] : method === 'update' || method === 'delete' ? ['id'] : method === 'select' ? ['id', 'apply'] : method === 'settings' ? ['auto', 'times', 'delay', 'panel', 'boot'] : method === 'upload_chunk' ? ['token', 'data'] : method === 'upload_finish' ? ['token', 'id', 'name', 'replace'] : method === 'upload_abort' ? ['token'] : [] });
 
 function notify(message, error) {
 	ui.addNotification(null, E('p', {}, message), error ? 'error' : 'info');
@@ -57,15 +57,15 @@ return view.extend({
 		this.downloadButton = button('点击下载', () => this.download());
 		this.importButton = button('上传配置', () => this.file.click());
 		this.tabPanels = {
-			start: E('div', { 'class': 'cbi-section', 'id': 'sbl-tab-start', 'role': 'tabpanel' }, [
+			start: E('div', { 'class': 'cbi-section', 'id': 'sb-tab-start', 'role': 'tabpanel' }, [
 				row('启动配置', E('div', { 'style': 'display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap' }, [this.profileSelect, this.importButton, this.file]))]),
-			profiles: E('div', { 'class': 'cbi-section', 'id': 'sbl-tab-profiles', 'role': 'tabpanel' }, [
+			profiles: E('div', { 'class': 'cbi-section', 'id': 'sb-tab-profiles', 'role': 'tabpanel' }, [
 				row('名称（必填）', this.name),
 				row('订阅 URL', E('div', { 'style': 'display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap' }, [this.url, this.downloadButton])),
 				row('启用定时更新', this.auto),
 				row('Cron 表达式', E('div', {}, [this.times, this.last])),
 				this.profileTable]),
-			boot: E('div', { 'class': 'cbi-section', 'id': 'sbl-tab-boot', 'role': 'tabpanel' }, [
+			boot: E('div', { 'class': 'cbi-section', 'id': 'sb-tab-boot', 'role': 'tabpanel' }, [
 				E('h3', '开机自启'), row('开机自启', this.boot),
 				row('启动延迟（秒）', this.delay)])
 		};
@@ -73,7 +73,7 @@ return view.extend({
 		const tabs = E('div', { 'class': 'cbi-tabmenu', 'role': 'tablist', 'style': 'display:flex;flex-wrap:wrap;gap:0.5rem;margin:1rem 0;' });
 		for (const [key, label] of [['start', '启动'], ['profiles', '配置管理'], ['boot', '开机自启']]) {
 			const tab = E('button', { 'class': 'cbi-button', 'type': 'button', 'role': 'tab',
-				'aria-controls': 'sbl-tab-' + key, 'click': () => this.showTab(key) }, label);
+				'aria-controls': 'sb-tab-' + key, 'click': () => this.showTab(key) }, label);
 			this.tabButtons[key] = tab;
 			tabs.appendChild(tab);
 		}

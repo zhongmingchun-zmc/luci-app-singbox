@@ -61,7 +61,7 @@ sing-box version
 ### 3.2 配置选择与运行状态
 
 - 区分“已选择配置”和“实际运行配置”；页面同时显示，避免把保存选择误认为已生效。
-- 使用 procd 管理唯一服务实例 `singbox-lite`，从 ubus service list 判断该实例的 PID 与运行状态，不用 `pidof sing-box` 判断，不用 `killall sing-box` 停止。
+- 使用 procd 管理唯一服务实例 `singbox`，从 ubus service list 判断该实例的 PID 与运行状态，不用 `pidof sing-box` 判断，不用 `killall sing-box` 停止。
 - 状态至少包含：未安装核心、未配置、已停止、启动延迟中、运行中、操作失败（错误可独立展示）。运行中只表示进程存活，并不代表代理连通。
 - 启动前再次校验选中配置，检查可执行文件和运行所需环境。遇到其他管理器（MoMo、OpenClash、系统自带 sing-box 服务）运行时拒绝启动并提示用户处理；不得自动停止其他服务或清除其规则。
 - 停止须取消本插件待执行的延迟启动，停止其 procd 实例；不影响其他进程。重复启动/停止应幂等。
@@ -84,7 +84,7 @@ sing-box version
 
 ### 3.4 开机自启与延迟
 
-- 使用 `/etc/init.d/singbox-lite enable|disable` 管理真实开机状态；UCI 与 init.d 状态保持一致，以实际启用状态为准。
+- 使用 `/etc/init.d/singbox enable|disable` 管理真实开机状态；UCI 与 init.d 状态保持一致，以实际启用状态为准。
 - 只在 `boot()` 路径安排延迟启动，不在通用 `start_service()` 中无条件 `sleep`。
 - 延迟期间不阻塞整机启动；实现可取消的短生命周期延迟任务，手动停止或关闭自启可取消待启动任务；不得留下会在停止后重新启动核心的孤儿任务。
 - 默认安装后不自启、不启动代理；用户明确选择配置并启动或启用自启。
@@ -163,17 +163,17 @@ SingBox
 建议项目目录（可因目标 LuCI SDK 调整，不扩大功能范围）：
 
 ```text
-singbox-lite/
+singbox/
 ├── MVP.md
 ├── README.md
 ├── luci-app-singbox/
 │   ├── Makefile
-│   ├── htdocs/luci-static/resources/view/singbox-lite/
+│   ├── htdocs/luci-static/resources/view/singbox/
 │   │   └── overview.js
 │   └── root/
-│       ├── etc/config/singbox-lite
-│       ├── etc/init.d/singbox-lite
-│       ├── usr/libexec/singbox-lite/
+│       ├── etc/config/singbox
+│       ├── etc/init.d/singbox
+│       ├── usr/libexec/singbox/
 │       │   ├── control.sh
 │       │   └── update.sh
 │       └── usr/share/
@@ -188,11 +188,11 @@ singbox-lite/
 设备端持久化布局：
 
 ```text
-/etc/config/singbox-lite              # UCI 设置及订阅元数据
-/etc/singbox-lite/configs/<id>.json   # 原始配置文件
-/etc/singbox-lite/backups/<id>.json   # 最近一份有效备份
-/var/run/singbox-lite/                # 锁、临时状态、运行配置 ID
-/usr/libexec/singbox-lite/            # 插件自己的脚本
+/etc/config/singbox              # UCI 设置及订阅元数据
+/etc/singbox/configs/<id>.json   # 原始配置文件
+/etc/singbox/backups/<id>.json   # 最近一份有效备份
+/var/run/singbox/                # 锁、临时状态、运行配置 ID
+/usr/libexec/singbox/            # 插件自己的脚本
 /usr/bin/sing-box                    # 独立安装的核心
 ```
 
@@ -221,11 +221,11 @@ config profile 'home'
 
 - 标准输出提供机器可读 JSON 或 LuCI 可解析的结果；非零退出码表示失败，stderr 提供脱敏错误。
 - 禁止 `eval`、拼接 shell 命令、用户指定任意路径和通用命令执行接口；参数使用严格校验并引用。
-- 启动核心示意：`/usr/bin/sing-box run -c /etc/singbox-lite/configs/<id>.json`；实际通过 `procd_set_param command` 按参数传递，不使用 `nohup` 或 `&` 管理核心。为所有 check/run 调用固定一致的工作目录，支持用户约定的相对资源路径。
+- 启动核心示意：`/usr/bin/sing-box run -c /etc/singbox/configs/<id>.json`；实际通过 `procd_set_param command` 按参数传递，不使用 `nohup` 或 `&` 管理核心。为所有 check/run 调用固定一致的工作目录，支持用户约定的相对资源路径。
 - 定时任务示例（由插件维护，不允许页面直接输入任意 Shell 或 cron 命令）：
 
 ```cron
-0 9,19 * * * /usr/libexec/singbox-lite/update.sh scheduled # singbox-lite-managed
+0 9,19 * * * /usr/libexec/singbox/update.sh scheduled # singbox-managed
 ```
 
 保存时间时校验 HH:MM，生成对应 cron 条目，只替换本插件有明确标记的条目，保留其他任务，按目标固件机制刷新 cron。禁用后移除本插件条目。定时任务使用路由器本地时区。

@@ -17,7 +17,7 @@ printf '%s  %s\n' e182a979ab0ba7b177632f29c020be01a2465bac7dc2486163c199c8b5d3dd
 make -C "$sdk" defconfig
 make -C "$sdk" package/luci-app-singbox/clean
 make -C "$sdk" package/luci-app-singbox/compile V=s
-apk_file=$(find "$sdk/bin/packages" -type f -name 'luci-app-singbox-0.1.0-r1.apk' -print -quit)
+apk_file=$(find "$sdk/bin/packages" -type f -name 'luci-app-singbox-0.1.0-r2.apk' -print -quit)
 [ -n "$apk_file" ] || { echo 'SDK did not produce the LuCI APK' >&2; exit 1; }
 find "$repo/dist/payload" -maxdepth 1 -type f -name 'luci-app-singbox*.apk' -delete
 cp "$apk_file" "$repo/dist/payload/"

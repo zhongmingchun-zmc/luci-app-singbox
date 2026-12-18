@@ -2,14 +2,14 @@
 # All mutating entry points share one lock. Never print user JSON, URLs or core diagnostics.
 set -u
 umask 077
-BASE=${SBL_BASE:-/etc/singbox-lite}
+BASE=${SB_BASE:-/etc/singbox}
 CONFIGS=$BASE/configs
 BACKUPS=$BASE/backups
-STATE=${SBL_STATE:-/var/run/singbox-lite}
-UCI=${SBL_UCI:-uci}
-CORE=${SBL_CORE:-/usr/bin/sing-box}
-INIT=${SBL_INIT:-/etc/init.d/singbox-lite}
-CRON=${SBL_CRON:-/etc/crontabs/root}
+STATE=${SB_STATE:-/var/run/singbox}
+UCI=${SB_UCI:-uci}
+CORE=${SB_CORE:-/usr/bin/sing-box}
+INIT=${SB_INIT:-/etc/init.d/singbox}
+CRON=${SB_CRON:-/etc/crontabs/root}
 MAX=10485760
 ACTION=${1:-}
 shift || :
@@ -48,9 +48,9 @@ normalize_cron() {
 }
 valid_url() { case "$1" in http://?*|https://?*) [ ${#1} -le 2048 ] && ! printf '%s' "$1" | LC_ALL=C grep -q '[[:space:][:cntrl:]]';; *) return 1;; esac; }
 valid_panel() { case "$1" in ''|http://*|https://*) [ ${#1} -le 2048 ] && ! printf '%s' "$1" | LC_ALL=C grep -q '[[:space:][:cntrl:]]';; *) return 1;; esac; }
-cfg() { "$UCI" -q get "singbox-lite.main.$1" 2>/dev/null || :; }
-profile() { "$UCI" -q get "singbox-lite.$1.$2" 2>/dev/null || :; }
-exists() { [ "$("$UCI" -q get "singbox-lite.$1" 2>/dev/null || :)" = profile ]; }
+cfg() { "$UCI" -q get "singbox.main.$1" 2>/dev/null || :; }
+profile() { "$UCI" -q get "singbox.$1.$2" 2>/dev/null || :; }
+exists() { [ "$("$UCI" -q get "singbox.$1" 2>/dev/null || :)" = profile ]; }
 core_ok() { [ -x "$CORE" ]; }
 ensure_dirs() { mkdir -p "$CONFIGS" "$BACKUPS" "$STATE/uploads"; chmod 700 "$BASE" "$CONFIGS" "$BACKUPS" "$STATE" "$STATE/uploads"; }
 lock() {
@@ -63,7 +63,7 @@ lock() {
  trap 'rmdir "$STATE/lock" 2>/dev/null || :' EXIT HUP INT TERM
 }
 running_pid() {
- ubus -S call service list '{"name":"singbox-lite"}' 2>/dev/null |
+ ubus -S call service list '{"name":"singbox"}' 2>/dev/null |
   jsonfilter -e '@.*.instances.*.pid' 2>/dev/null | head -n 1
 }
 running_id() { [ -f "$STATE/running" ] && cat "$STATE/running" || :; }
@@ -224,13 +224,13 @@ resolve_import_id() {
 }
 save_profile() {
  id=$1; name=$2; source=$3; url=$4
- "$UCI" set "singbox-lite.$id=profile"
- "$UCI" set "singbox-lite.$id.name=$name"
- "$UCI" set "singbox-lite.$id.source=$source"
- if [ "$source" = subscription ]; then "$UCI" set "singbox-lite.$id.url=$url"; else "$UCI" -q delete "singbox-lite.$id.url" || :; fi
- "$UCI" set "singbox-lite.$id.updated=$(date '+%Y-%m-%d %H:%M:%S')"
- "$UCI" commit singbox-lite
- chmod 600 /etc/config/singbox-lite 2>/dev/null || :
+ "$UCI" set "singbox.$id=profile"
+ "$UCI" set "singbox.$id.name=$name"
+ "$UCI" set "singbox.$id.source=$source"
+ if [ "$source" = subscription ]; then "$UCI" set "singbox.$id.url=$url"; else "$UCI" -q delete "singbox.$id.url" || :; fi
+ "$UCI" set "singbox.$id.updated=$(date '+%Y-%m-%d %H:%M:%S')"
+ "$UCI" commit singbox
+ chmod 600 /etc/config/singbox 2>/dev/null || :
 }
 replace_file() {
  id=$1; tmp=$2; name=$3; source=$4; url=$5
@@ -290,16 +290,16 @@ apply_settings() {
  auto=$1; times=$2; delay=$3; panel=$4; boot=$5
  valid_bool "$auto" && valid_bool "$boot" && valid_delay "$delay" && valid_panel "$panel" || fail '设置参数无效'
  normalized=$(normalize_cron "$times") || fail 'Cron 表达式必须是有效的五段式'
- "$UCI" set "singbox-lite.main.auto_update=$auto"
- "$UCI" set "singbox-lite.main.update_cron=$normalized"
- "$UCI" -q delete singbox-lite.main.update_times || :
- "$UCI" set "singbox-lite.main.startup_delay=$delay"
- "$UCI" set "singbox-lite.main.panel_url=$panel"
- "$UCI" commit singbox-lite
- chmod 600 /etc/config/singbox-lite 2>/dev/null || :
+ "$UCI" set "singbox.main.auto_update=$auto"
+ "$UCI" set "singbox.main.update_cron=$normalized"
+ "$UCI" -q delete singbox.main.update_times || :
+ "$UCI" set "singbox.main.startup_delay=$delay"
+ "$UCI" set "singbox.main.panel_url=$panel"
+ "$UCI" commit singbox
+ chmod 600 /etc/config/singbox 2>/dev/null || :
  cron_tmp=$(mktemp "${CRON}.XXXXXX") || fail '无法更新 cron'
- [ ! -f "$CRON" ] || sed '/# singbox-lite-managed$/d' "$CRON" > "$cron_tmp"
- [ "$auto" = 0 ] || printf '%s /usr/libexec/singbox-lite/update.sh scheduled # singbox-lite-managed\n' "$normalized" >> "$cron_tmp"
+ [ ! -f "$CRON" ] || sed '/# singbox-managed$/d' "$CRON" > "$cron_tmp"
+ [ "$auto" = 0 ] || printf '%s /usr/libexec/singbox/update.sh scheduled # singbox-managed\n' "$normalized" >> "$cron_tmp"
  chmod 600 "$cron_tmp"; mv -f "$cron_tmp" "$CRON" || fail '无法更新 cron'
  /etc/init.d/cron reload >/dev/null 2>&1 || :
  if [ "$boot" = 1 ]; then "$INIT" enable >/dev/null 2>&1 || fail '启用开机启动失败'
@@ -328,11 +328,11 @@ case "$ACTION" in
   old=$(cfg active_config); pid=$(running_pid)
   if [ -n "$pid" ] && [ "$id" != "$(running_id)" ] && [ "$apply" != 1 ]; then fail '切换运行配置须明确确认重启'; fi
   if [ -n "$pid" ] && [ "$id" != "$(running_id)" ]; then check_file "$CONFIGS/$id.json"; fi
-  "$UCI" set "singbox-lite.main.active_config=$id"; "$UCI" commit singbox-lite
+  "$UCI" set "singbox.main.active_config=$id"; "$UCI" commit singbox
   if [ -n "$pid" ] && [ "$id" != "$(running_id)" ]; then
    "$INIT" restart >/dev/null 2>&1 || :
    if ! wait_running; then
-    "$UCI" set "singbox-lite.main.active_config=$old"; "$UCI" commit singbox-lite
+    "$UCI" set "singbox.main.active_config=$old"; "$UCI" commit singbox
     "$INIT" restart >/dev/null 2>&1 || :
     wait_running || fail '切换失败，旧服务也未恢复'
     fail '切换失败，已恢复原配置'
@@ -349,7 +349,7 @@ case "$ACTION" in
   [ "$id" != "$(cfg active_config)" ] || fail '不能删除已选择的配置'
   if [ -n "$(running_pid)" ] && [ "$id" = "$(running_id)" ]; then fail '不能删除正在运行的配置'; fi
   rm -f "$CONFIGS/$id.json" "$BACKUPS/$id.json"
-  "$UCI" -q delete "singbox-lite.$id"; "$UCI" commit singbox-lite; ok '已删除';;
+  "$UCI" -q delete "singbox.$id"; "$UCI" commit singbox; ok '已删除';;
  apply-settings) lock; apply_settings "${1:-}" "${2:-}" "${3:-}" "${4:-}" "${5:-}";;
  boot-schedule)
   lock; "$INIT" enabled >/dev/null 2>&1 || exit 0
