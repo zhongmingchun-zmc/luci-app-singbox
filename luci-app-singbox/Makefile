@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-singbox
 PKG_VERSION:=0.1.0
-PKG_RELEASE:=5
+PKG_RELEASE:=8
 PKG_LICENSE:=MIT
 
 include $(INCLUDE_DIR)/package.mk
@@ -66,7 +66,6 @@ if [ -f /etc/singbox/migration-uci ]; then
 fi
 chmod 600 /etc/config/singbox
 if [ ! -f /etc/singbox/install-state ]; then
- /etc/init.d/singbox disable >/dev/null 2>&1 || :
  : > /etc/singbox/install-state
  chmod 600 /etc/singbox/install-state
 fi
@@ -77,11 +76,19 @@ if [ -z "$$times" ]; then
  times='0 9,19 * * *'
  [ "$$legacy" = '09:00,19:00' ] || auto=0
 fi
-delay=$$(uci -q get singbox.main.startup_delay 2>/dev/null || echo 10)
+delay=$$(uci -q get singbox.main.startup_delay 2>/dev/null || :)
+case "$$delay" in ''|*[!0-9]*) delay=10;; esac
+if [ "$$delay" -gt 300 ]; then delay=10; fi
 panel=$$(uci -q get singbox.main.panel_url 2>/dev/null || :)
 boot=0
 /etc/init.d/singbox enabled >/dev/null 2>&1 && boot=1
 if [ -f /etc/singbox/restore-enabled ]; then boot=1; rm -f /etc/singbox/restore-enabled; fi
+if [ ! -f /etc/singbox/boot-default-enabled ]; then
+ boot=1
+ : > /etc/singbox/boot-default-enabled
+ chmod 600 /etc/singbox/boot-default-enabled
+fi
+if [ "$$boot" = 1 ]; then /etc/init.d/singbox enable >/dev/null 2>&1 || :; else /etc/init.d/singbox disable >/dev/null 2>&1 || :; fi
 /usr/libexec/singbox/control.sh apply-settings "$$auto" "$$times" "$$delay" "$$panel" "$$boot" >/dev/null 2>&1 || :
 if [ -f /etc/singbox/restore-running ]; then
  rm -f /etc/singbox/restore-running
@@ -103,7 +110,7 @@ if [ -f /etc/crontabs/root ]; then
  mv -f /etc/crontabs/root.sb-tmp /etc/crontabs/root
  /etc/init.d/cron reload >/dev/null 2>&1 || :
 fi
-rm -f /etc/singbox/install-state /etc/singbox/restore-running /etc/singbox/restore-enabled
+rm -f /etc/singbox/install-state /etc/singbox/restore-running /etc/singbox/restore-enabled /etc/singbox/boot-default-enabled
 exit 0
 endef
 

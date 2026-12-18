@@ -18,25 +18,13 @@ shift || :
 json_quote() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\r/\\r/g; s/\t/\\t/g' | tr -d '\n'; }
 json_file_string() {
  [ -f "$1" ] || { printf '""'; return; }
- awk '
-  BEGIN {
-   for (i = 1; i < 32; i++) if (i != 9 && i != 13) ctrl[sprintf("%c", i)] = 1
-   ctrl[sprintf("%c", 127)] = 1
-   printf "\""
-  }
-  {
-   if (NR > 1) printf "%c%c", 92, 110
-   for (i = 1; i <= length($0); i++) {
-    c = substr($0, i, 1)
-    if (c == "\\") printf "%c%c", 92, 92
-    else if (c == "\"") printf "%c%c", 92, 34
-    else if (c == "\r") printf "%c%c", 92, 114
-    else if (c == "\t") printf "%c%c", 92, 116
-    else if (!(c in ctrl)) printf "%s", c
-   }
-  }
-  END { printf "\"" }
- ' "$1"
+ trail=0
+ [ "$(tail -c 1 "$1" | wc -l)" -eq 1 ] && trail=1
+ printf '"'
+ tr -d '\000-\010\013\014\016-\037\177' < "$1" |
+  sed 's/\\/\\\\/g; s/"/\\"/g; s/\r/\\r/g; s/\t/\\t/g' |
+  awk -v trail="$trail" '{ if (NR > 1) printf "%c%c", 92, 110; printf "%s", $0 } END { if (trail) printf "%c%c", 92, 110 }'
+ printf '"'
 }
 ok() { printf '{"ok":true,"message":"%s"}\n' "$(json_quote "$1")"; }
 fail() {
@@ -200,9 +188,10 @@ status() {
  version=''; core_ok && version=$($CORE version 2>/dev/null | head -n 1 | cut -c 1-80)
  panels='{}'; [ "$state" != running ] || { [ ! -f "$STATE/panels" ] || panels=$(cat "$STATE/panels"); }
  enabled=0; "$INIT" enabled >/dev/null 2>&1 && enabled=1
+ delay=$(cfg startup_delay); valid_delay "$delay" || delay=10
  last=''; [ -f "$STATE/last-result" ] && last=$(cat "$STATE/last-result")
  printf '{"ok":true,"state":"%s","selected":"%s","actual":"%s","pid":"%s","version":"%s","enabled":%s,"auto_update":"%s","cron":"%s","delay":"%s","panel_url":"%s","panels":%s,"last":"%s"}\n' \
-  "$state" "$(json_quote "$selected")" "$(json_quote "$actual")" "$(json_quote "$pid")" "$(json_quote "$version")" "$enabled" "$(cfg auto_update)" "$(json_quote "$(cfg update_cron)")" "$(cfg startup_delay)" "$(json_quote "$(cfg panel_url)")" "$panels" "$(json_quote "$last")"
+  "$state" "$(json_quote "$selected")" "$(json_quote "$actual")" "$(json_quote "$pid")" "$(json_quote "$version")" "$enabled" "$(cfg auto_update)" "$(json_quote "$(cfg update_cron)")" "$(json_quote "$delay")" "$(json_quote "$(cfg panel_url)")" "$panels" "$(json_quote "$last")"
 }
 list_profiles() {
  printf '{"ok":true,"profiles":['
@@ -353,13 +342,9 @@ view_profile() {
  id=$1; valid_id "$id" && exists "$id" || fail '配置不存在'
  file=$CONFIGS/$id.json
  [ -f "$file" ] && [ ! -L "$file" ] && [ "$(wc -c < "$file")" -le "$MAX" ] || fail '配置文件不可用'
- kind=$(jsonfilter -i "$file" -t '@' 2>/dev/null)
- [ "$kind" = object ] || fail '配置文件不是有效的 JSON 对象'
- printf '{"ok":true,"id":"%s","name":"%s","source":"%s","url":"%s","content":' \
+ printf '{"ok":true,"id":"%s","name":"%s","source":"%s","url":"%s","content":%s}\n' \
   "$id" "$(json_quote "$(profile "$id" name)")" "$(json_quote "$(profile "$id" source)")" \
-  "$(json_quote "$(profile "$id" url)")"
- cat "$file"
- printf '}\n'
+  "$(json_quote "$(profile "$id" url)")" "$(json_file_string "$file")"
 }
 edit_profile() {
  id=$1; name=$2; url=$3
@@ -398,6 +383,7 @@ case "$ACTION" in
   printf '%s | %s | %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$level" "$message" >> "$STATE/client.log"
   trim_log "$STATE/client.log"; ok '已记录';;
  log-clear)
+  lock
   ensure_dirs
   case "${1:-}" in client|core) : > "$STATE/${1}.log";; *) fail '日志类型无效';; esac
   ok '已清空';;
