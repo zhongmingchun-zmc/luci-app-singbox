@@ -1,8 +1,8 @@
-# Sing-box Lite — MVP 开发需求文档
+# SingBox — MVP 开发需求文档
 
 > 版本：v0.1.0（MVP）｜目标平台：友善 NanoPi R3S / iStoreOS 25.12.x / ARM64（aarch64）
 >
-> 项目暂定名：`luci-app-singbox-lite`；最终发布物：`singbox-lite-v0.1.0-arm64.run`
+> 项目暂定名：`luci-app-singbox`；最终发布物：`luci-app-singbox-v0.1.0-arm64.run`
 
 ## 1. 项目目标
 
@@ -98,10 +98,10 @@ sing-box version
 
 ## 4. LuCI 页面设计
 
-菜单：`服务 → Sing-box Lite`（单页，不设多级子菜单）。使用原生 LuCI 表单、按钮、通知组件；兼容 iStoreOS 默认主题和手机浏览器。页面示意：
+菜单：`服务 → SingBox`（单页，不设多级子菜单）。使用原生 LuCI 表单、按钮、通知组件；兼容 iStoreOS 默认主题和手机浏览器。页面示意：
 
 ```text
-Sing-box Lite
+SingBox
 --------------------------------------------------
 核心状态：运行中       核心版本：x.y.z
 实际运行配置：home.json
@@ -166,7 +166,7 @@ Sing-box Lite
 singbox-lite/
 ├── MVP.md
 ├── README.md
-├── luci-app-singbox-lite/
+├── luci-app-singbox/
 │   ├── Makefile
 │   ├── htdocs/luci-static/resources/view/singbox-lite/
 │   │   └── overview.js
@@ -177,8 +177,8 @@ singbox-lite/
 │       │   ├── control.sh
 │       │   └── update.sh
 │       └── usr/share/
-│           ├── luci/menu.d/luci-app-singbox-lite.json
-│           └── rpcd/acl.d/luci-app-singbox-lite.json
+│           ├── luci/menu.d/luci-app-singbox.json
+│           └── rpcd/acl.d/luci-app-singbox.json
 ├── packaging/install.sh
 ├── scripts/build-run.sh
 ├── tests/
@@ -250,7 +250,7 @@ config profile 'home'
 
 ### 8.2 构建流程
 
-1. 选择与 R3S 实际 iStoreOS/OpenWrt 版本匹配的 SDK，构建 `luci-app-singbox-lite` IPK（文本架构 `all`）。
+1. 选择与 R3S 实际 iStoreOS/OpenWrt 版本匹配的 SDK，构建 `luci-app-singbox` IPK（文本架构 `all`）。
 2. 将 IPK、`install.sh` 和必要的版本/依赖元数据放入 `dist/payload/`。
 3. 固定 Makeself 发布版本或 commit，使用 gzip 压缩及无 X11 模式，生成 `.run`。
 4. 在 Linux CI 中检查安装包结构、Shell 语法、Makefile、LuCI JS 和 ACL；执行 `.run --check`，生成 SHA-256 文件；在目标设备真机测试后才标记正式可用。
@@ -259,9 +259,9 @@ config profile 'home'
 dist/
 ├── payload/
 │   ├── install.sh
-│   └── luci-app-singbox-lite_0.1.0_all.ipk
-├── singbox-lite-v0.1.0-arm64.run
-└── singbox-lite-v0.1.0-arm64.run.sha256
+│   └── luci-app-singbox_0.1.0_all.ipk
+├── luci-app-singbox-v0.1.0-arm64.run
+└── luci-app-singbox-v0.1.0-arm64.run.sha256
 ```
 
 构建示例（真实文件名以 SDK 输出为准）：
@@ -271,11 +271,11 @@ chmod +x dist/payload/install.sh
 ./tools/makeself/makeself.sh \
   --nox11 --gzip --sha256 \
   ./dist/payload \
-  ./dist/singbox-lite-v0.1.0-arm64.run \
-  'Sing-box Lite Installer' ./install.sh
-sh ./dist/singbox-lite-v0.1.0-arm64.run --check
-sha256sum ./dist/singbox-lite-v0.1.0-arm64.run \
-  > ./dist/singbox-lite-v0.1.0-arm64.run.sha256
+  ./dist/luci-app-singbox-v0.1.0-arm64.run \
+  'SingBox Installer' ./install.sh
+sh ./dist/luci-app-singbox-v0.1.0-arm64.run --check
+sha256sum ./dist/luci-app-singbox-v0.1.0-arm64.run \
+  > ./dist/luci-app-singbox-v0.1.0-arm64.run.sha256
 ```
 
 `install.sh` 使用 POSIX Shell，检查 root 权限、aarch64、目标固件/包管理器、依赖、可用空间及包文件；通过 `apk install` 安装明确的本地 IPK（不使用 `--force-depends`、`--force-architecture`）。目标固件若不是已支持版本，应明确报错退出，而非强行安装。包声明实际所需 LuCI/rpcd/curl/CA 等依赖，以已确认的固件包名为准。依赖无法获得时安装失败并提示；单个 `.run` 不代表所有系统依赖都已离线内置。
@@ -284,8 +284,8 @@ sha256sum ./dist/singbox-lite-v0.1.0-arm64.run \
 
 ### 8.3 用户安装方式
 
-- iStore → 手动安装 → 上传 `singbox-lite-v0.1.0-arm64.run` → 查看安装结果 → 服务 → Sing-box Lite。
-- SSH 备选：`sh /tmp/singbox-lite-v0.1.0-arm64.run`。
+- iStore → 手动安装 → 上传 `luci-app-singbox-v0.1.0-arm64.run` → 查看安装结果 → 服务 → SingBox。
+- SSH 备选：`sh /tmp/luci-app-singbox-v0.1.0-arm64.run`。
 - README 需说明独立核心的安装前提、TUN 模块等要求、完整配置订阅要求、旧插件迁移、卸载与故障恢复。发布时附带 SHA-256 供校验，不将完整订阅或真实密钥放入仓库。
 
 ## 9. MVP 明确不做的功能

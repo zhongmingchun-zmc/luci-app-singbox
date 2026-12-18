@@ -1,6 +1,6 @@
 {
- "luci-app-singbox-lite": {
-  "description": "Manage only Sing-box Lite",
+ "luci-app-singbox": {
+  "description": "Manage SingBox",
   "read": { "ubus": { "singbox-lite": [ "status", "profiles" ] } },
   "write": { "ubus": { "singbox-lite": [ "download", "update", "select", "start", "stop", "restart", "delete", "settings", "upload_begin", "upload_chunk", "upload_finish", "upload_abort" ] } }
  }

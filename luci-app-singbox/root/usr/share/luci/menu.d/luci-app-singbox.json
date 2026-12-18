@@ -3,6 +3,6 @@
   "title": "SingBox",
   "order": 75,
   "action": { "type": "view", "path": "singbox-lite/overview" },
-  "depends": { "acl": [ "luci-app-singbox-lite" ] }
+  "depends": { "acl": [ "luci-app-singbox" ] }
  }
 }

@@ -1,13 +1,13 @@
 include $(TOPDIR)/rules.mk
 
-PKG_NAME:=luci-app-singbox-lite
+PKG_NAME:=luci-app-singbox
 PKG_VERSION:=0.1.0
-PKG_RELEASE:=5
+PKG_RELEASE:=1
 PKG_LICENSE:=MIT
 
 include $(INCLUDE_DIR)/package.mk
 
-define Package/luci-app-singbox-lite
+define Package/luci-app-singbox
   SECTION:=luci
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
@@ -16,14 +16,14 @@ define Package/luci-app-singbox-lite
   PKGARCH:=all
 endef
 
-define Package/luci-app-singbox-lite/conffiles
+define Package/luci-app-singbox/conffiles
 /etc/config/singbox-lite
 endef
 
 define Build/Compile
 endef
 
-define Package/luci-app-singbox-lite/install
+define Package/luci-app-singbox/install
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/singbox-lite
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/singbox-lite/overview.js $(1)/www/luci-static/resources/view/singbox-lite/
 	$(INSTALL_DIR) $(1)/etc/config $(1)/etc/init.d
@@ -37,7 +37,7 @@ define Package/luci-app-singbox-lite/install
 	$(INSTALL_DATA) ./root/usr/share/rpcd/acl.d/*.json $(1)/usr/share/rpcd/acl.d/
 endef
 
-define Package/luci-app-singbox-lite/preinst
+define Package/luci-app-singbox/preinst
 #!/bin/sh
 [ -n "$$IPKG_INSTROOT" ] && exit 0
 if [ "$$PKG_UPGRADE" = 1 ]; then
@@ -54,7 +54,7 @@ fi
 exit 0
 endef
 
-define Package/luci-app-singbox-lite/postinst
+define Package/luci-app-singbox/postinst
 #!/bin/sh
 [ -n "$$IPKG_INSTROOT" ] && exit 0
 umask 077
@@ -90,7 +90,7 @@ rm -f /tmp/luci-indexcache
 exit 0
 endef
 
-define Package/luci-app-singbox-lite/prerm
+define Package/luci-app-singbox/prerm
 #!/bin/sh
 [ -n "$$IPKG_INSTROOT" ] && exit 0
 /usr/libexec/singbox-lite/control.sh stop >/dev/null 2>&1 || :
@@ -105,4 +105,4 @@ rm -f /etc/singbox-lite/install-state /etc/singbox-lite/restore-running /etc/sin
 exit 0
 endef
 
-$(eval $(call BuildPackage,luci-app-singbox-lite))
+$(eval $(call BuildPackage,luci-app-singbox))

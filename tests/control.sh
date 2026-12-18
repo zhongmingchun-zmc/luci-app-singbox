@@ -10,7 +10,7 @@ cat > "$root/uci.json" <<'JSON'
 JSON
 export MOCK_ROOT="$root" SBL_BASE="$root/data" SBL_STATE="$root/state" SBL_UCI="$root/bin/uci" SBL_CORE="$root/bin/sing-box" SBL_INIT="$root/bin/init" SBL_CRON="$root/crontab"
 PATH="$root/bin:$PATH"; export PATH
-ctl="$repo/luci-app-singbox-lite/root/usr/libexec/singbox-lite/control.sh"
+ctl="$repo/luci-app-singbox/root/usr/libexec/singbox-lite/control.sh"
 printf '{ "outbounds": [] }\n' > "$root/download.json"
 "$ctl" download home Home https://example.invalid/config.json 0 | grep -q '"ok":true'
 cmp "$root/download.json" "$root/data/configs/home.json"
