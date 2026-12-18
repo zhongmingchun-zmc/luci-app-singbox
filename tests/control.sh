@@ -75,14 +75,58 @@ if "$ctl" download '../bad' Bad https://example.invalid/bad 0 > "$root/result"; 
 if "$ctl" apply-settings 1 '60 * * * *' 10 '' 0 > "$root/result"; then echo 'bad cron accepted' >&2; exit 1; fi
 if "$ctl" apply-settings 1 '0 9 * * *;reboot' 10 '' 0 > "$root/result"; then echo 'cron injection accepted' >&2; exit 1; fi
 cat > "$root/download.json" <<'JSON'
-{"services":[{"type":"api","listen":"0.0.0.0","listen_port":9095,"dashboard":{"enabled":true}}],"experimental":{"clash_api":{"external_controller":"0.0.0.0:9090","external_ui":"ui"}}}
+{"services":[{"type":"api","listen":"0.0.0.0","listen_port":9095,"secret":"official-secret","dashboard":{"enabled":true}}],"experimental":{"clash_api":{"external_controller":"0.0.0.0:9090","external_ui":"ui","secret":"clash-secret"}}}
 JSON
 "$ctl" download panels Panels http://example.invalid/panels 0 >/dev/null
 "$ctl" select panels 0 >/dev/null
 "$ctl" start >/dev/null
-"$ctl" status | python3 -c 'import json,sys; p=json.load(sys.stdin)["panels"]; assert p["official_enabled"] and p["official_port"] == "9095" and p["clash_enabled"] and p["clash_controller"] == "0.0.0.0:9090"'
+"$ctl" status | python3 -c 'import json,sys; p=json.load(sys.stdin)["panels"]; assert p["official_enabled"] and p["official_port"] == "9095" and p["official_secret"] == "official-secret" and p["clash_enabled"] and p["clash_controller"] == "0.0.0.0:9090" and p["clash_secret"] == "clash-secret"'
 "$ctl" stop >/dev/null
 "$ctl" status | python3 -c 'import json,sys; assert json.load(sys.stdin)["panels"] == {}'
+"$ctl" log-clear client >/dev/null
+"$ctl" start >/dev/null
+"$ctl" restart >/dev/null
+"$ctl" stop >/dev/null
+"$ctl" update panels >/dev/null
+printf '{"logged_import":true}\n' > "$root/download.json"
+"$ctl" download logtest '日志订阅' https://example.invalid/logtest 0 >/dev/null
+printf 'broken' > "$root/download.json"
+if "$ctl" download bad Bad https://example.invalid/bad 0 > "$root/result"; then echo 'invalid logged download succeeded' >&2; exit 1; fi
+grep -q '"logged":true' "$root/result"
+printf '{"logged_local":true}\n' > "$root/state/uploads/abc124"
+"$ctl" import localtest '本地日志' abc124 0 local >/dev/null
+"$ctl" logs | python3 -c '
+import json, sys
+log = json.load(sys.stdin)["client"]
+assert "内容无变化" not in log, log
+expected = [
+    "启动内核：Panels",
+    "启动成功：Panels",
+    "重启内核：Panels",
+    "重启成功：Panels",
+    "停止内核：Panels",
+    "已停止：Panels",
+    "开始下载订阅：Panels",
+    "订阅下载成功：名称=Panels，链接=http://example.invalid/panels",
+    "配置校验成功：Panels",
+    "开始下载订阅：日志订阅",
+    "订阅下载成功：名称=日志订阅，链接=https://example.invalid/logtest",
+    "配置校验成功：日志订阅",
+    "订阅导入成功：日志订阅",
+    "配置校验失败：Bad",
+    "配置校验成功：本地日志",
+    "本地配置导入成功：本地日志",
+]
+for item in expected:
+    assert item in log, item
+assert "订阅导入成功：Panels" not in log, log
+assert (
+    log.index("开始下载订阅：日志订阅")
+    < log.index("订阅下载成功：名称=日志订阅")
+    < log.index("配置校验成功：日志订阅")
+    < log.index("订阅导入成功：日志订阅")
+), log
+'
 printf '{"edited":true}\n' > "$root/state/uploads/abc123"
 "$ctl" import home '编辑后的名称' abc123 1 subscription https://example.invalid/new >/dev/null
 "$ctl" view home | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["name"] == "编辑后的名称" and d["url"] == "https://example.invalid/new" and d["content"] == "{\"edited\":true}\n"'

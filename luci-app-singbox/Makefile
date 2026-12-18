@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-singbox
 PKG_VERSION:=0.1.0
-PKG_RELEASE:=8
+PKG_RELEASE:=14
 PKG_LICENSE:=MIT
 
 include $(INCLUDE_DIR)/package.mk
@@ -26,6 +26,7 @@ endef
 define Package/luci-app-singbox/install
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/singbox
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/singbox/overview.js $(1)/www/luci-static/resources/view/singbox/
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/singbox/icon.svg $(1)/www/luci-static/resources/view/singbox/
 	$(INSTALL_DIR) $(1)/etc/config $(1)/etc/init.d
 	$(INSTALL_CONF) ./root/etc/config/singbox $(1)/etc/config/
 	$(INSTALL_BIN) ./root/etc/init.d/singbox $(1)/etc/init.d/
@@ -46,7 +47,6 @@ if [ "$$PKG_UPGRADE" = 1 ] && [ -x /etc/init.d/singbox ]; then
   : > /etc/singbox/restore-enabled
  fi
  if ubus -S call service list '{"name":"singbox"}' 2>/dev/null | jsonfilter -e '@.*.instances.*.pid' | grep -q '[0-9]'; then
-  : > /etc/singbox/restore-running
   /usr/libexec/singbox/control.sh stop >/dev/null 2>&1 || :
  fi
  /etc/init.d/singbox disable >/dev/null 2>&1 || :
@@ -90,10 +90,8 @@ if [ ! -f /etc/singbox/boot-default-enabled ]; then
 fi
 if [ "$$boot" = 1 ]; then /etc/init.d/singbox enable >/dev/null 2>&1 || :; else /etc/init.d/singbox disable >/dev/null 2>&1 || :; fi
 /usr/libexec/singbox/control.sh apply-settings "$$auto" "$$times" "$$delay" "$$panel" "$$boot" >/dev/null 2>&1 || :
-if [ -f /etc/singbox/restore-running ]; then
- rm -f /etc/singbox/restore-running
- /usr/libexec/singbox/control.sh start >/dev/null 2>&1 || :
-fi
+rm -f /etc/singbox/restore-running
+/usr/libexec/singbox/control.sh stop >/dev/null 2>&1 || :
 /etc/init.d/rpcd reload >/dev/null 2>&1 || :
 rm -f /tmp/luci-indexcache
 exit 0

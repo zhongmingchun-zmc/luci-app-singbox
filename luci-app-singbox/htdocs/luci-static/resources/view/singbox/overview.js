@@ -13,13 +13,15 @@ const LEVEL_RANK = Object.fromEntries(LEVELS.map((name, index) => [name, index])
 const CLIENT_LEVEL_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \| (trace|debug|info|warn|error|fatal|panic) \|/i;
 const CORE_LEVEL_RE = /^(?:[-+]\d{4}\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+)?(trace|debug|info|warn|error|fatal|panic)[\[\s]/i;
 const btn = (label, click, cls) => E('button', { 'class':'btn cbi-button' + (cls ? ' ' + cls : ''), 'type':'button', click }, label);
-const TAB_PANEL_STYLE = 'box-sizing:border-box;height:clamp(380px,60vh,510px);margin:1rem 0 0 0;padding:1rem 1.1rem;display:flex;flex-direction:column;min-height:0;overflow:hidden';
-const FORM_ROW_STYLE = 'display:flex;align-items:center;gap:16px;width:auto;min-height:48px;padding:0;line-height:normal;box-sizing:border-box';
+const TAB_PANEL_STYLE = 'box-sizing:border-box;height:clamp(380px,60vh,510px);margin:1rem 0 0 0;padding:1.5rem clamp(2rem,10vw,12rem);display:flex;flex-direction:column;gap:.75rem;min-height:0;overflow:hidden';
+const FORM_ROW_STYLE = 'display:flex;align-items:center;gap:16px;width:auto;min-height:42px;padding:0;line-height:normal;box-sizing:border-box';
+const FORM_GRID_STYLE = 'display:grid;grid-template-columns:140px minmax(0,1fr);column-gap:16px;row-gap:6px;align-items:center;width:auto;padding:0;line-height:normal;box-sizing:border-box';
 const FORM_LABEL_STYLE = 'float:none;display:block;width:140px;min-width:140px;padding:0;text-align:left;white-space:nowrap';
 const FORM_FIELD_STYLE = 'display:block;flex:1;min-width:0';
 const row = (label, field) => E('div', { 'class':'cbi-value', style:FORM_ROW_STYLE }, [E('label', { 'class':'cbi-value-title', style:FORM_LABEL_STYLE }, label), E('div', { 'class':'cbi-value-field', style:FORM_FIELD_STYLE }, field)]);
 const modalField = (label, field) => E('div', { style:'display:flex;flex-direction:column;gap:6px;margin-bottom:16px;width:100%' }, [E('label', { style:'font-weight:600' }, label), field]);
 const normalizeLevel = value => { const level = String(value || '').toLowerCase(); return level === 'warning' ? 'warn' : LEVELS.includes(level) ? level : 'info'; };
+const rpcError = (result, fallback) => { const error = new Error(result && result.error || fallback); error.logged = Boolean(result && result.logged); return error; };
 const pretty = data => JSON.stringify(typeof data === 'string' ? JSON.parse(data) : data, null, 2);
 const parseContent = content => { if (typeof content !== 'string') return content || {}; try { return JSON.parse(content); } catch (_) { return {}; } };
 const stripAnsi = line => line.replace(/\x1b\[[0-9;]*m/g, '').replace(/\[[0-9;]*m/g, '');
@@ -29,27 +31,44 @@ const ensureStyle = (id, css) => {
 };
 const VIEW_MODAL_CSS = '.modal.singbox-view-modal{box-sizing:border-box;width:min(960px,92vw,164vh);max-width:none;aspect-ratio:16/9;max-height:92vh;display:flex;flex-direction:column;flex-wrap:nowrap;align-items:stretch;overflow:hidden}'
  + '.modal.singbox-view-modal>h4{flex:0 0 auto;margin:0 0 12px 0;max-width:100%}'
- + '.modal.singbox-view-modal>div{flex:1 1 auto;min-height:0;margin:0;max-width:none}';
+ + '.modal.singbox-view-modal>div{flex:1 1 auto;min-height:0;margin:0;max-width:none}'
+ + '@media (max-width:600px){.modal.singbox-view-modal{width:94vw;max-width:94vw;height:80vh;max-height:80vh;aspect-ratio:auto;margin:1rem auto}}';
 const BUSY_CSS = '#singbox-busy-overlay{position:fixed;inset:0;z-index:2147483000;align-items:center;justify-content:center;background:rgba(243,245,248,.72);backdrop-filter:blur(1px)}'
  + '#singbox-busy-overlay .singbox-busy-box{display:flex;align-items:center;gap:12px;padding:16px 24px;border:1px solid #d8dee9;border-radius:10px;background:#fff;color:#2f3542;font-size:14px;box-shadow:0 8px 24px rgba(0,0,0,.16);font-family:inherit}'
  + '#singbox-busy-overlay .singbox-spinner{width:16px;height:16px;border:2px solid #d9e0f0;border-top-color:#5e72e4;border-radius:50%;animation:singbox-spin .8s linear infinite;flex:0 0 auto}'
  + '@keyframes singbox-spin{to{transform:rotate(360deg)}}';
+const PROFILE_TABLE_CSS = '#singbox-profile-table{width:750px !important;table-layout:fixed}'
+ + '#singbox-profile-table col:nth-child(1){width:100px}#singbox-profile-table col:nth-child(2){width:160px}'
+ + '#singbox-profile-table col:nth-child(3){width:230px}#singbox-profile-table col:nth-child(4){width:260px}'
+ + '@media (max-width:960px){#singbox-profile-table{width:100% !important;table-layout:auto}#singbox-profile-table col{width:auto !important}'
+ + '#singbox-profile-table col:nth-child(1){width:22% !important}#singbox-profile-table col:nth-child(2){width:20% !important}'
+ + '#singbox-profile-table col:nth-child(4){width:29% !important}'
+ + '#singbox-profile-table th,#singbox-profile-table td{padding:8px 3px !important}'
+ + '#singbox-profile-table td:last-child>div{gap:2px !important}'
+ + '#singbox-profile-table td:last-child .btn{margin:2px 1px !important;padding:.3rem .3rem;font-size:.7rem}}';
+const RESPONSIVE_CSS = PROFILE_TABLE_CSS
+ + '.singbox-cron-label{grid-column:1;grid-row:1}.singbox-cron-input{grid-column:2;grid-row:1}.singbox-cron-result{grid-column:2;grid-row:2}'
+ + '@media (max-width:600px){.singbox-cron-result{grid-column:1 / -1}#singbox-log-actions .btn{padding-left:.45rem;padding-right:.45rem}}';
 
 return view.extend({
  load: () => Promise.all([methods.status(), methods.profiles()]),
  render: function(data) {
+  ensureStyle('singbox-responsive-style', RESPONSIVE_CSS);
   this.busy = false; this.state = data[0]; this.profiles = data[1].profiles || [];
   this.stateLine = E('div'); this.profileSelect = E('select', { 'class':'cbi-input-select' });
-  this.profileSelect.style.cssText = 'width:260px;min-width:0;max-width:100%';
-  this.auto = E('input', { type:'checkbox' }); this.times = E('input', { 'class':'cbi-input-text', type:'text', placeholder:'0 9,19 * * *', style:'width:260px;min-width:0;max-width:100%' });
-  this.boot = E('input', { type:'checkbox' }); this.boot.checked = true;
-  this.delay = E('input', { 'class':'cbi-input-text', type:'number', min:0, max:300, style:'width:140px;min-width:0;max-width:100%' }); this.delay.value = '10';
-  this.last = E('p', { style:'margin:0;padding:0;font-size:13px;line-height:1.5;color:#525f7f' });
-  this.profileRows = E('tbody');
-  const table = E('div', { style:'flex:1 1 auto;min-height:0;overflow:auto' }, E('table', { 'class':'table', style:'width:100%;table-layout:fixed;text-align:center;margin:0' }, [
+  this.profileSelect.style.cssText = 'width:260px;min-width:0;max-width:100%;margin:0';
+  this.auto = E('input', { type:'checkbox', style:'margin:0;display:block' });
+  this.times = E('input', { 'class':'cbi-input-text singbox-cron-input', type:'text', placeholder:'0 9,19 * * *', style:'width:260px;min-width:0;max-width:100%;margin:0' });
+  this.boot = E('input', { type:'checkbox', style:'margin:0;display:block' }); this.boot.checked = true;
+  this.delay = E('input', { 'class':'cbi-input-text', type:'number', min:0, max:300, style:'width:140px;min-width:0;max-width:100%;margin:0' }); this.delay.value = '10';
+  this.last = E('p', { 'class':'singbox-cron-result', style:'margin:0;padding:0;font-size:13px;line-height:1.5;color:#525f7f' });
+  this.profileRows = E('tbody', { style:'display:table-row-group' });
+  const profileTable = E('table', { id:'singbox-profile-table', 'class':'table', style:'display:table;max-width:none;text-align:center;margin:0' }, [
+   E('colgroup', {}, [E('col'), E('col'), E('col'), E('col')]),
    E('thead', {}, E('tr', {}, ['名称','类型','最近更新','操作'].map(x => E('th', { style:'text-align:center' }, x)))), this.profileRows
-  ]));
-  this.logText = E('pre', { style:'box-sizing:border-box;width:100%;flex:1 1 auto;min-height:0;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;color:#111827;border:1px solid #cbd5e1;border-radius:8px;padding:12px;margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.5' });
+  ]);
+  const table = E('div', { style:'flex:1 1 auto;min-height:0;overflow:auto' }, profileTable);
+  this.logText = E('pre', { style:'box-sizing:border-box;width:100%;flex:1 1 auto;min-width:0;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;white-space:pre;background:#fff;color:#111827;border:1px solid #cbd5e1;border-radius:8px;padding:12px;margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.5' });
   this.clientLevel = E('select', { 'class':'cbi-input-select', change:() => this.renderLogs() }, LEVELS.map(x => E('option', { value:x }, x)));
   this.coreLevel = E('select', { 'class':'cbi-input-select', change:() => this.setCoreLevel() }, LEVELS.map(x => E('option', { value:x }, x)));
   this.clientLevel.value = 'info'; this.coreLevel.value = 'info'; this.coreLevel.disabled = true;
@@ -59,18 +78,27 @@ return view.extend({
   this.coreLevelLabel = E('label', { style:levelLabelStyle }, ['内核日志级别 ', this.coreLevel]);
   this.logButtons = { client:btn('客户端日志', () => this.selectLog('client')), core:btn('内核日志', () => this.selectLog('core')) };
   for (const b of Object.values(this.logButtons)) b.style.margin = '0';
-  const logTabs = E('div', { style:'display:flex;gap:8px;margin-bottom:12px;flex:0 0 auto' }, Object.values(this.logButtons));
-  const logToolbar = E('div', { style:'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;flex:0 0 auto' }, [
-   this.clientLevelLabel, this.coreLevelLabel,
-   btn('滚动到顶部', () => this.logText.scrollTop = 0), btn('滚动到底部', () => this.logText.scrollTop = this.logText.scrollHeight), btn('清空日志', () => this.clearLog())
+  const logTabs = E('div', { style:'display:flex;gap:8px;flex:0 0 auto' }, Object.values(this.logButtons));
+  const logActionStyle = 'margin:0;flex:0 0 auto;white-space:nowrap';
+  const scrollTop = btn('滚动到顶部', () => this.logText.scrollTop = 0); scrollTop.style.cssText = logActionStyle;
+  const scrollBottom = btn('滚动到底部', () => this.logText.scrollTop = this.logText.scrollHeight); scrollBottom.style.cssText = logActionStyle;
+  const clearLog = btn('清空日志', () => this.clearLog()); clearLog.style.cssText = logActionStyle;
+  const logLevelGroup = E('div', { style:'display:flex;align-items:center;gap:8px;flex-wrap:nowrap;flex:0 0 auto' }, [this.clientLevelLabel, this.coreLevelLabel]);
+  const logActionGroup = E('div', { id:'singbox-log-actions', style:'display:flex;align-items:center;gap:4px;flex-wrap:nowrap;flex:0 0 auto' }, [scrollTop, scrollBottom, clearLog]);
+  const logToolbar = E('div', { style:'display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:0 0 auto' }, [logLevelGroup, logActionGroup]);
+  const addProfile = btn('新增配置', () => this.profileModal(), 'cbi-button-save');
+  addProfile.style.cssText = 'margin:0;box-sizing:border-box;padding-left:0;padding-right:0';
+  addProfile.style.setProperty('width', '100px', 'important');
+  const cronRow = E('div', { 'class':'cbi-value', style:FORM_GRID_STYLE }, [
+   E('label', { 'class':'cbi-value-title singbox-cron-label', style:FORM_LABEL_STYLE }, 'Cron 表达式'),
+   this.times,
+   this.last
   ]);
-  const addProfile = btn('新增配置', () => this.profileModal(), 'cbi-button-save'); addProfile.style.margin = '0';
   this.tabs = {
    start: E('div', { 'class':'cbi-section', style:TAB_PANEL_STYLE }, [
-    row('启动配置', this.profileSelect), row('启用定时更新', this.auto),
-    row('Cron 表达式', E('div', { style:'display:flex;flex-direction:column;align-items:flex-start;gap:6px;min-width:0' }, [this.times, this.last]))
+    row('启动配置', this.profileSelect), row('启用定时更新', this.auto), cronRow
    ]),
-   profiles: E('div', { 'class':'cbi-section', style:TAB_PANEL_STYLE }, [E('div', { style:'display:flex;align-items:center;flex:0 0 auto;margin-bottom:10px' }, [addProfile]), table]),
+   profiles: E('div', { 'class':'cbi-section', style:TAB_PANEL_STYLE }, [E('div', { style:'display:flex;align-items:center;flex:0 0 auto' }, [addProfile]), table]),
    boot: E('div', { 'class':'cbi-section', style:TAB_PANEL_STYLE }, [row('开机自启', this.boot), row('启动延迟（秒）', this.delay)]),
    logs: E('div', { 'class':'cbi-section', style:TAB_PANEL_STYLE }, [logTabs, logToolbar, this.logText])
   };
@@ -81,16 +109,22 @@ return view.extend({
   this.startButton = btn('启动', () => this.action('start')); this.startButton.style.cssText = 'margin:0;background:#2563eb;color:#fff;border-color:#2563eb';
   this.stopButton = btn('停止', () => this.action('stop')); this.stopButton.style.cssText = 'margin:0;background:#dc2626;color:#fff;border-color:#dc2626';
   this.restartButton = btn('重启', () => this.action('restart', true)); this.restartButton.style.cssText = 'margin:0;background:#222;color:#fff;border-color:#222';
-  const officialButton = btn('打开官方面板', () => this.openPanel('official')); officialButton.style.margin = '0';
-  const clashButton = btn('打开 Clash 面板', () => this.openPanel('clash')); clashButton.style.margin = '0';
+  const panelButtonStyle = 'margin:0;flex:0 0 auto;white-space:nowrap';
+  const officialButton = btn('打开官方面板', () => this.openPanel('official')); officialButton.style.cssText = panelButtonStyle;
+  const clashButton = btn('打开 Clash 面板', () => this.openPanel('clash')); clashButton.style.cssText = panelButtonStyle;
+  const panelActions = E('div', { style:'display:flex;gap:8px;flex-wrap:nowrap;align-items:center;flex:0 0 auto' }, [officialButton, clashButton]);
   const statusActions = E('div', { style:'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px' }, [
-   this.startButton, this.stopButton, this.restartButton, officialButton, clashButton
+   this.startButton, this.stopButton, this.restartButton, panelActions
   ]);
   const statusSection = E('div', { 'class':'cbi-section' }, [
    E('h3', { style:'padding:1rem 1.1rem .75rem 1.1rem' }, '运行状态'),
    E('div', { style:'padding:0 1.1rem 1rem 1.1rem' }, [this.stateLine, statusActions])
   ]);
-  const root = E('div', { 'class':'cbi-map' }, [E('h2', 'SingBox'), statusSection, tabBar, ...Object.values(this.tabs)]);
+  const title = E('h2', { style:'display:flex;align-items:center;gap:8px' }, [
+   E('img', { src:L.resource('view/singbox/icon.svg'), alt:'', 'aria-hidden':'true', style:'height:1em;width:auto;aspect-ratio:728 / 820;display:block;flex:0 0 auto' }),
+   E('span', {}, 'SingBox')
+  ]);
+  const root = E('div', { 'class':'cbi-map' }, [title, statusSection, tabBar, ...Object.values(this.tabs)]);
   this.showTab('start'); this.selectLog('client'); this.refresh(data[0], data[1]);
   this._poller = () => Promise.all([methods.status(), methods.profiles()]).then(async values => {
    if (!root.isConnected) { poll.remove(this._poller); return; }
@@ -158,9 +192,8 @@ return view.extend({
  },
  clearLog: async function() {
   if (this.busy) return;
-  this.setBusy(true);
-  try { const r = await methods.log_clear(this.logKind); if (r && r.ok) { this.logData[this.logKind] = ''; this.renderLogs(); } }
-  finally { this.setBusy(false); }
+  const r = await methods.log_clear(this.logKind);
+  if (r && r.ok) { this.logData[this.logKind] = ''; this.renderLogs(); }
  },
  loadCoreLevel: async function() {
   if (!this.state.selected) { this.coreLevel.value = 'info'; this.coreLevel.disabled = true; this.renderLogs(); return; }
@@ -179,11 +212,11 @@ return view.extend({
   const level = normalizeLevel(this.coreLevel.value);
   this.setBusy(true);
   try {
-   const r = await methods.view(this.state.selected); if (!r || !r.ok) throw new Error(r && r.error || '读取配置失败');
+   const r = await methods.view(this.state.selected); if (!r || !r.ok) throw rpcError(r, '读取配置失败');
    const config = parseContent(r.content); config.log = config.log || {}; config.log.level = level;
-   const saved = await this.uploadText(JSON.stringify(config, null, 2), r.id, r.name, r.source, r.url, true);
-   this.log(saved.message || '内核日志级别已保存'); this.refresh(await methods.status(), await methods.profiles()); this.renderLogs();
-  } catch (e) { this.log(e.message || String(e), 'error'); await this.loadCoreLevel(); } finally { this.setBusy(false); }
+   await this.uploadText(JSON.stringify(config, null, 2), r.id, r.name, r.source, r.url, true);
+   this.refresh(await methods.status(), await methods.profiles()); this.renderLogs();
+  } catch (e) { if (!e.logged) this.log(e.message || String(e), 'error'); await this.loadCoreLevel(); } finally { this.setBusy(false); }
  },
  refresh: function(state, list, polling) {
   if (!state || !state.ok) return; this.state = state; this.profiles = list.profiles || [];
@@ -210,7 +243,13 @@ return view.extend({
    return E('tr', {}, [E('td', { style:'text-align:center' }, p.name), E('td', { style:'text-align:center' }, p.source === 'subscription' ? '订阅链接' : '本地导入'),
     E('td', { style:'text-align:center' }, p.updated || '--'), E('td', { style:'text-align:center' }, actions)]);
   }) : [E('tr', {}, E('td', { colspan:4, style:'text-align:center' }, '暂无配置'))]));
-  this.last.textContent = '最近结果：' + (state.last || '--');
+  const lastValue = String(state.last || '');
+  const lastMatch = lastValue.match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?: \| (.*))?$/);
+  if (lastMatch) {
+   this.last.replaceChildren(E('span', {}, '最近结果：'), E('span', { style:'white-space:nowrap' }, lastMatch[1]), E('span', {}, lastMatch[2] ? ' | ' + lastMatch[2] : ''));
+  } else {
+   this.last.textContent = '最近结果：' + (lastValue || '--');
+  }
   if (!polling) { this.auto.checked = state.auto_update === '1'; this.times.value = state.cron || '0 9,19 * * *'; this.boot.checked = state.enabled === 1; this.delay.value = state.delay || '10'; }
   this.startButton.disabled = this.busy || state.state === 'missing_core';
  },
@@ -252,9 +291,9 @@ return view.extend({
  },
  call: async function(method, args) {
   if (this.busy) return null; this.setBusy(true);
-  try { const result = await methods[method].apply(null, args || []); if (!result || !result.ok) throw new Error(result && result.error || '操作失败');
-   this.log(result.message); this.refresh(await methods.status(), await methods.profiles()); return result;
-  } catch (e) { this.log(e.message || String(e), 'error'); return null; } finally { this.setBusy(false); }
+  try { const result = await methods[method].apply(null, args || []); if (!result || !result.ok) throw rpcError(result, '操作失败');
+   this.refresh(await methods.status(), await methods.profiles()); return result;
+  } catch (e) { if (!e.logged) this.log(e.message || String(e), 'error'); return null; } finally { this.setBusy(false); }
  },
  action: function(method, confirm) { if (this.busy) return null; if (confirm && !window.confirm('此操作可能影响网络连接，确定继续？')) return; return this.call(method); },
  select: function() {
@@ -268,7 +307,7 @@ return view.extend({
   text = String(text).replace(/[\r\n]+$/, '');
   if (new TextEncoder().encode(text).length > 10485760) throw new Error('配置超过 10 MiB');
   let token; try {
-   let r = await methods.upload_begin(); if (!r || !r.ok) throw new Error(r && r.error || '上传失败'); token = r.token;
+   let r = await methods.upload_begin(); if (!r || !r.ok) throw rpcError(r, '上传失败'); token = r.token;
    let offset = 0;
    while (offset < text.length) {
     let end = Math.min(offset + 8192, text.length);
@@ -279,11 +318,11 @@ return view.extend({
      while (end < text.length && (text[end - 1] === '\n' || text[end - 1] === '\r')) end++;
     }
     if (end === offset) break;
-    r = await methods.upload_chunk(token, text.slice(offset, end)); if (!r || !r.ok) throw new Error(r && r.error || '上传失败');
+    r = await methods.upload_chunk(token, text.slice(offset, end)); if (!r || !r.ok) throw rpcError(r, '上传失败');
     offset = end;
    }
    r = await methods.upload_finish(token, id || '', name, replace ? 1 : 0, source, url || '');
-   if (!r || !r.ok) throw new Error(r && r.error || '保存失败'); token = null; return r;
+   if (!r || !r.ok) throw rpcError(r, '保存失败'); token = null; return r;
   } finally { if (token) await methods.upload_abort(token); }
  },
  profileModal: async function(profile, readOnly) {
@@ -347,9 +386,9 @@ return view.extend({
      pretty(content);
      r = await this.uploadText(content, '', title, 'local', '', replace);
     }
-    if (!r || !r.ok) throw new Error(r && r.error || '保存失败');
-    this.log(r.message || '配置已保存'); ui.hideModal(); this.refresh(await methods.status(), await methods.profiles());
-   } catch (e) { this.log(e.message || String(e), 'error'); }
+    if (!r || !r.ok) throw rpcError(r, '保存失败');
+    ui.hideModal(); this.refresh(await methods.status(), await methods.profiles());
+   } catch (e) { if (!e.logged) this.log(e.message || String(e), 'error'); }
    finally { this.setBusy(false); }
   }, 'cbi-button-add');
   ui.showModal('新增配置', [frame([modalField('类型', source), nameField, urlField, fileField, footer([close, add])])]);
@@ -365,15 +404,20 @@ return view.extend({
  openPanel: function(kind) {
   if (this.busy) return;
   if (this.state.state !== 'running') { this.log('请先启动内核', 'warn'); return; }
-  const panels = this.state.panels || {}; let host, port, scheme, path;
+  const panels = this.state.panels || {}; let host, port, scheme, path, secret;
   if (kind === 'official') { if (!panels.official_enabled) { this.log('当前配置未启用官方 API 面板', 'warn'); return; }
-   host = panels.official_listen; port = String(panels.official_port || ''); scheme = panels.official_tls ? 'https' : 'http'; path = '/dashboard/';
+   host = String(panels.official_listen || '0.0.0.0'); port = String(panels.official_port || ''); scheme = panels.official_tls ? 'https' : 'http'; path = '/dashboard/';
+   secret = String(panels.official_secret || '');
   } else { if (!panels.clash_enabled) { this.log('当前配置未启用 Clash 面板', 'warn'); return; }
-   const match = String(panels.clash_controller || '').match(/^(\[[0-9a-fA-F:]+\]|[^:/]+):([0-9]+)$/); if (!match) { this.log('Clash 面板监听地址无效', 'warn'); return; }
-   host = match[1]; port = match[2]; scheme = 'http'; path = '/ui/'; }
+   const match = String(panels.clash_controller || '').match(/^(\[[0-9a-fA-F:]+\]|[^:/]*):([0-9]+)$/); if (!match) { this.log('Clash 面板监听地址无效', 'warn'); return; }
+   host = match[1] || '127.0.0.1'; port = match[2]; scheme = 'http'; path = '/ui/';
+   secret = String(panels.clash_secret || ''); }
   if (host === '127.0.0.1' || host === '::1' || host === '[::1]') { this.log('面板仅监听路由器本机', 'warn'); return; }
   if (host === '0.0.0.0' || host === '::' || host === '[::]') host = window.location.hostname;
   if (!/^(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+)$/.test(host) || !/^\d+$/.test(port) || +port < 1 || +port > 65535) { this.log('面板监听地址无效', 'warn'); return; }
-  window.open(`${scheme}://${host}:${port}${path}`, '_blank', 'noopener,noreferrer');
+  const query = new URLSearchParams({ hostname: host, port, protocol: scheme, [scheme]: '1' });
+  if (secret) query.set('secret', secret);
+  const params = query.toString();
+  window.open(`${scheme}://${host}:${port}${path}?${params}${kind === 'clash' ? '#/?' + params : ''}`, '_blank', 'noopener,noreferrer');
  }
 });

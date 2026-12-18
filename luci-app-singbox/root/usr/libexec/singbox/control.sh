@@ -29,7 +29,12 @@ json_file_string() {
 ok() { printf '{"ok":true,"message":"%s"}\n' "$(json_quote "$1")"; }
 fail() {
  case "$ACTION" in update|download|import) [ ! -d "$STATE" ] || record "失败：$1";; esac
- printf '{"ok":false,"error":"%s"}\n' "$(json_quote "$1")"; exit 1;
+ fail_logged=false
+ case "$ACTION" in
+  logs|trim-logs|log-write|log-clear) :;;
+  *) log_client error "$1" 2>/dev/null && fail_logged=true;;
+ esac
+ printf '{"ok":false,"error":"%s","logged":%s}\n' "$(json_quote "$1")" "$fail_logged"; exit 1;
 }
 valid_id() { case "$1" in ''|*[!a-zA-Z0-9_-]*) return 1;; esac; [ ${#1} -le 48 ]; }
 valid_name() { [ -n "$1" ] && [ ${#1} -le 120 ] && ! printf '%s' "$1" | LC_ALL=C grep -q '[[:cntrl:]]'; }
@@ -64,6 +69,18 @@ profile() { "$UCI" -q get "singbox.$1.$2" 2>/dev/null || :; }
 exists() { [ "$("$UCI" -q get "singbox.$1" 2>/dev/null || :)" = profile ]; }
 core_ok() { [ -x "$CORE" ]; }
 ensure_dirs() { mkdir -p "$CONFIGS" "$BACKUPS" "$STATE/uploads"; chmod 700 "$BASE" "$CONFIGS" "$BACKUPS" "$STATE" "$STATE/uploads"; }
+log_client() {
+ lc_level=${1:-info}; shift || :
+ lc_message=$(printf '%s' "$*" | tr '\r\n' '  ')
+ ensure_dirs
+ [ ! -L "$STATE/client.log" ] || return 1
+ printf '%s | %s | %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$lc_level" "$lc_message" >> "$STATE/client.log"
+}
+profile_label() {
+ pl_label=$(profile "$1" name 2>/dev/null || :)
+ [ -n "$pl_label" ] || pl_label=${1:-当前配置}
+ printf '%s' "$pl_label"
+}
 lock() {
  ensure_dirs
  n=0
@@ -80,17 +97,24 @@ running_pid() {
 running_id() { [ -f "$STATE/running" ] && cat "$STATE/running" || :; }
 write_panels() {
  file=$CONFIGS/$1.json
- api_listen=''; api_port=''; api_tls=false; api_enabled=false; index=0
+ api_listen=''; api_port=''; api_tls=false; api_enabled=false; api_secret=''; index=0
  while [ "$index" -lt 32 ]; do
   kind=$(jsonfilter -i "$file" -e "@.services[$index].type" 2>/dev/null || :)
   [ -n "$kind" ] || break
   if [ "$kind" = api ]; then
-   enabled=$(jsonfilter -i "$file" -e "@.services[$index].dashboard.enabled" 2>/dev/null || :)
+   dashboard=$(jsonfilter -i "$file" -e "@.services[$index].dashboard" 2>/dev/null || :)
+   case "$dashboard" in
+    true|1) enabled=1;;
+    false|0|'') enabled='';;
+    \{*) enabled=$(jsonfilter -i "$file" -e "@.services[$index].dashboard.enabled" 2>/dev/null || :);;
+    *) enabled=1;;
+   esac
    case "$enabled" in true|1)
     api_listen=$(jsonfilter -i "$file" -e "@.services[$index].listen" 2>/dev/null || :)
     api_port=$(jsonfilter -i "$file" -e "@.services[$index].listen_port" 2>/dev/null || :)
     tls=$(jsonfilter -i "$file" -e "@.services[$index].tls.enabled" 2>/dev/null || :)
     [ "$tls" != true ] && [ "$tls" != 1 ] || api_tls=true
+    api_secret=$(jsonfilter -i "$file" -e "@.services[$index].secret" 2>/dev/null || :)
     api_enabled=true;;
    esac
    break
@@ -99,8 +123,9 @@ write_panels() {
  done
  clash_controller=$(jsonfilter -i "$file" -e '@.experimental.clash_api.external_controller' 2>/dev/null || :)
  clash_ui=$(jsonfilter -i "$file" -e '@.experimental.clash_api.external_ui' 2>/dev/null || :)
- printf '{"official_listen":"%s","official_port":"%s","official_tls":%s,"official_enabled":%s,"clash_controller":"%s","clash_enabled":%s}\n' \
-  "$(json_quote "$api_listen")" "$(json_quote "$api_port")" "$api_tls" "$api_enabled" "$(json_quote "$clash_controller")" "$([ -n "$clash_controller" ] && [ -n "$clash_ui" ] && echo true || echo false)" > "$STATE/panels"
+ clash_secret=$(jsonfilter -i "$file" -e '@.experimental.clash_api.secret' 2>/dev/null || :)
+ printf '{"official_listen":"%s","official_port":"%s","official_tls":%s,"official_enabled":%s,"official_secret":"%s","clash_controller":"%s","clash_secret":"%s","clash_enabled":%s}\n' \
+  "$(json_quote "$api_listen")" "$(json_quote "$api_port")" "$api_tls" "$api_enabled" "$(json_quote "$api_secret")" "$(json_quote "$clash_controller")" "$(json_quote "$clash_secret")" "$([ -n "$clash_controller" ] && [ -n "$clash_ui" ] && echo true || echo false)" > "$STATE/panels"
  chmod 600 "$STATE/panels"
 }
 cancel_delay() {
@@ -121,12 +146,15 @@ conflict() {
  return 1
 }
 check_file() {
- core_ok || fail '未安装兼容的官方 sing-box 核心'
- [ -f "$1" ] && [ ! -L "$1" ] || fail '配置文件不可用'
- [ "$(wc -c < "$1")" -le "$MAX" ] || fail '配置超过 10 MiB'
- kind=$(jsonfilter -i "$1" -t '@' 2>/dev/null)
- [ "$kind" = object ] || fail '配置必须是顶层 JSON 对象'
- (cd "$BASE" && "$CORE" check -c "$1" >/dev/null 2>&1) || fail 'sing-box 配置校验失败；请检查外部资源和工作目录'
+ cf_file=$1; cf_name=${2:-}; cf_label='配置校验失败'
+ [ -z "$cf_name" ] || cf_label="配置校验失败：$cf_name"
+ core_ok || fail "${cf_label}（未安装兼容的官方 sing-box 核心）"
+ [ -f "$cf_file" ] && [ ! -L "$cf_file" ] || fail "${cf_label}（配置文件不可用）"
+ [ "$(wc -c < "$cf_file")" -le "$MAX" ] || fail "${cf_label}（配置超过 10 MiB）"
+ cf_kind=$(jsonfilter -i "$cf_file" -t '@' 2>/dev/null || :)
+ [ "$cf_kind" = object ] || fail "${cf_label}（配置必须是顶层 JSON 对象）"
+ (cd "$BASE" && "$CORE" check -c "$cf_file" >/dev/null 2>&1) || fail "${cf_label}（sing-box check 未通过；请检查外部资源和工作目录）"
+ [ -z "$cf_name" ] || log_client info "配置校验成功：$cf_name"
 }
 ensure_selected() {
  id=$(cfg active_config)
@@ -148,16 +176,25 @@ start_internal() {
  ensure_selected
  check_file "$CONFIGS/$id.json"
  conflict && fail '检测到其他代理管理器或 sing-box 进程，请先手动处理冲突及旧规则'
+ sname=$(profile_label "$id")
+ log_client info "启动内核：$sname"
  "$INIT" start >/dev/null 2>&1 || fail '启动失败'
  wait_running || fail '启动后进程未持续运行'
  printf '%s\n' "$id" > "$STATE/running"
  write_panels "$id"
+ log_client info "启动成功：$sname"
  ok '已启动'
 }
 stop_internal() {
  cancel_delay
+ spid=$(running_pid); sname=''
+ if [ -n "$spid" ]; then
+  sname=$(profile_label "$(running_id)")
+  log_client info "停止内核：$sname"
+ fi
  "$INIT" stop >/dev/null 2>&1 || fail '停止失败'
  rm -f "$STATE/running" "$STATE/panels"
+ [ -z "$spid" ] || log_client info "已停止：$sname"
  ok '已停止'
 }
 restart_internal() {
@@ -167,10 +204,13 @@ restart_internal() {
  if [ -z "$own" ]; then start_internal; return; fi
  # A restart cannot take over an unrelated sing-box process.
  conflict && fail '检测到其他代理进程，拒绝重启'
+ rname=$(profile_label "$id")
+ log_client info "重启内核：$rname"
  "$INIT" restart >/dev/null 2>&1 || fail '重启失败'
  wait_running || fail '重启后进程未持续运行'
  printf '%s\n' "$id" > "$STATE/running"
  write_panels "$id"
+ log_client info "重启成功：$rname"
  ok '已重启'
 }
 record() {
@@ -257,28 +297,34 @@ replace_file() {
  mv -f "$tmp" "$old" || fail '保存失败'
  chmod 600 "$old"
  if [ "$was_running" -eq 1 ]; then
+  log_client info "重启内核：$name"
   "$INIT" restart >/dev/null 2>&1
   if ! wait_running; then
+   log_client error "重启失败：$name"
    rt=$(mktemp "$CONFIGS/.rollback.XXXXXX") || fail '回滚暂存失败，请检查备份'
    cp "$backup" "$rt" && chmod 600 "$rt" && mv -f "$rt" "$old" || fail '回滚失败，请检查备份'
    "$INIT" restart >/dev/null 2>&1 || :
    if ! wait_running; then record '更新失败，旧服务恢复失败；备份已保留'; fail '更新失败且旧服务未恢复，请检查备份'; fi
    record '更新失败，已回滚'; fail '更新后启动失败，已恢复旧配置'
   fi
+  log_client info "重启成功：$name"
   write_panels "$id"
  fi
  save_profile "$id" "$name" "$source" "$url"
  UPDATED=1
  record '更新成功'
+ if [ "$source" = subscription ]; then log_client info "订阅导入成功：$name"; else log_client info "本地配置导入成功：$name"; fi
  ok '配置已保存'
 }
 stage_download() {
- url=$1; out=$2
- valid_url "$url" || fail '订阅仅支持 HTTP/HTTPS URL'
+ sd_name=$1; sd_url=$2; sd_out=$3
+ valid_url "$sd_url" || fail '订阅仅支持 HTTP/HTTPS URL'
+ log_client info "开始下载订阅：$sd_name"
  curl --fail --silent --show-error --location --max-redirs 3 --proto '=http,https' --proto-redir '=http,https' \
-  --connect-timeout 10 --max-time 60 --max-filesize "$MAX" --output "$out" "$url" >/dev/null 2>&1 || fail '下载失败：请检查网络、响应状态或文件大小'
- [ "$(wc -c < "$out")" -le "$MAX" ] || fail '配置超过 10 MiB'
- check_file "$out"
+  --connect-timeout 10 --max-time 60 --max-filesize "$MAX" --output "$sd_out" "$sd_url" >/dev/null 2>&1 || fail '下载失败：请检查网络、响应状态或文件大小'
+ [ "$(wc -c < "$sd_out")" -le "$MAX" ] || fail '配置超过 10 MiB'
+ log_client info "订阅下载成功：名称=${sd_name}，链接=${sd_url}"
+ check_file "$sd_out" "$sd_name"
 }
 do_download() {
  id=$1; name=$2; url=$3; replace=$4
@@ -287,7 +333,7 @@ do_download() {
  resolve_import_id "$id" "$name" "$replace"
  tmp=$(mktemp "$CONFIGS/.download.XXXXXX") || fail '空间不足'
  trap 'rm -f "$tmp"; rmdir "$STATE/lock" 2>/dev/null || :' EXIT HUP INT TERM
- stage_download "$url" "$tmp"
+ stage_download "$name" "$url" "$tmp"
  replace_file "$id" "$tmp" "$name" subscription "$url"
 }
 do_update() {
@@ -296,7 +342,7 @@ do_update() {
  url=$(profile "$id" url); valid_url "$url" || fail '订阅 URL 无效'
  tmp=$(mktemp "$CONFIGS/.update.XXXXXX") || fail '空间不足'
  trap 'rm -f "$tmp"; rmdir "$STATE/lock" 2>/dev/null || :' EXIT HUP INT TERM
- stage_download "$url" "$tmp"
+ stage_download "$(profile "$id" name)" "$url" "$tmp"
  replace_file "$id" "$tmp" "$(profile "$id" name)" subscription "$url"
 }
 apply_settings() {
@@ -358,6 +404,7 @@ edit_profile() {
  if [ "$source" = subscription ]; then "$UCI" set "singbox.$id.url=$url"; fi
  "$UCI" commit singbox
  chmod 600 /etc/config/singbox 2>/dev/null || :
+ log_client info "配置已更新：$name"
  ok '配置已更新'
 }
 case "$ACTION" in
@@ -379,11 +426,9 @@ case "$ACTION" in
   if [ "$#" -ge 2 ]; then level=${1:-info}; message=${2:-}; else level=info; message=${1:-}; fi
   case "$level" in trace|debug|info|warn|error|fatal|panic) :;; *) level=info;; esac
   [ "${#message}" -le 300 ] || fail '日志内容过长'
-  message=$(printf '%s' "$message" | tr '\r\n' '  ')
-  printf '%s | %s | %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$level" "$message" >> "$STATE/client.log"
+  log_client "$level" "$message"
   trim_log "$STATE/client.log"; ok '已记录';;
  log-clear)
-  lock
   ensure_dirs
   case "${1:-}" in client|core) : > "$STATE/${1}.log";; *) fail '日志类型无效';; esac
   ok '已清空';;
@@ -398,7 +443,7 @@ case "$ACTION" in
   tmp=$(mktemp "$CONFIGS/.import.XXXXXX") || fail '空间不足'
   trap 'rm -f "$tmp"; rmdir "$STATE/lock" 2>/dev/null || :' EXIT HUP INT TERM
   cp "$src" "$tmp" || fail '空间不足'; rm -f "$src"
-  check_file "$tmp"; replace_file "$id" "$tmp" "$name" "$source" "$url";;
+  check_file "$tmp" "$name"; replace_file "$id" "$tmp" "$name" "$source" "$url";;
  select)
   lock; id=${1:-}; apply=${2:-0}; valid_id "$id" && valid_bool "$apply" && exists "$id" || fail '配置不存在'
   [ -f "$CONFIGS/$id.json" ] || fail '配置文件缺失'
@@ -407,13 +452,20 @@ case "$ACTION" in
   if [ -n "$pid" ] && [ "$id" != "$(running_id)" ]; then check_file "$CONFIGS/$id.json"; fi
   "$UCI" set "singbox.main.active_config=$id"; "$UCI" commit singbox
   if [ -n "$pid" ] && [ "$id" != "$(running_id)" ]; then
+   sname=$(profile_label "$id")
+   log_client info "重启内核：$sname"
    "$INIT" restart >/dev/null 2>&1 || :
    if ! wait_running; then
+    log_client error "重启失败：$sname"
     "$UCI" set "singbox.main.active_config=$old"; "$UCI" commit singbox
+    old_name=$(profile_label "$old")
+    log_client info "重启内核：$old_name"
     "$INIT" restart >/dev/null 2>&1 || :
     wait_running || fail '切换失败，旧服务也未恢复'
+    log_client info "重启成功：$old_name"
     fail '切换失败，已恢复原配置'
    fi
+   log_client info "重启成功：$sname"
    printf '%s\n' "$id" > "$STATE/running"
    write_panels "$id"
   fi
@@ -425,8 +477,10 @@ case "$ACTION" in
   lock; id=${1:-}; valid_id "$id" && exists "$id" || fail '配置不存在'
   [ "$id" != "$(cfg active_config)" ] || fail '不能删除已选择的配置'
   if [ -n "$(running_pid)" ] && [ "$id" = "$(running_id)" ]; then fail '不能删除正在运行的配置'; fi
+  dname=$(profile_label "$id")
   rm -f "$CONFIGS/$id.json" "$BACKUPS/$id.json"
-  "$UCI" -q delete "singbox.$id"; "$UCI" commit singbox; ok '已删除';;
+  "$UCI" -q delete "singbox.$id"; "$UCI" commit singbox
+  log_client info "配置已删除：$dname"; ok '已删除';;
  apply-settings) lock; apply_settings "${1:-}" "${2:-}" "${3:-}" "${4:-}" "${5:-}";;
  boot-schedule)
   lock; "$INIT" enabled >/dev/null 2>&1 || exit 0
