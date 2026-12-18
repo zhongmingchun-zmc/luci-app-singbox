@@ -19,7 +19,7 @@
 | 设备 | FriendlyELEC NanoPi R3S（RK3566）                  |
 | CPU 架构 | ARM64 / aarch64，不绑定具体 Cortex 型号                  |
 | 系统 | iStoreOS 25.12.x，基于 OpenWrt，使用现代 JavaScript LuCI |
-| 代理核心 | 官方 sing-box 1.14.9；独立安装，默认路径 `/usr/bin/sing-box` |
+| 代理核心 | 官方 sing-box 1.14.10；独立安装，默认路径 `/usr/bin/sing-box` |
 | 内部安装包 | 首选 apk 格式, 适配 iStoreOS 25.12.x                                   |
 | 对外安装包 | Makeself 生成的单个 `.run` 文件                         |
 | 界面语言 | 简体中文                                             |

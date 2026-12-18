@@ -70,7 +70,7 @@ elif name == 'ubus':
     print(json.dumps({'singbox': {'instances': {'main': {'pid': int(pid)}}}} if pid else {'singbox': {'instances': {}}}))
 elif name == 'sing-box':
     if sys.argv[1] == 'version':
-        print('sing-box version 1.14.9')
+        print('sing-box version 1.14.10')
     elif sys.argv[1] == 'check':
         path = pathlib.Path(sys.argv[sys.argv.index('-c') + 1])
         try:

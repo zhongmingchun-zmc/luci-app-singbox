@@ -1,13 +1,13 @@
 # SingBox (MVP v0.1.0)
 
-适用于已确认的 FriendlyElec NanoPi R3S LTS、iStoreOS 25.12.6（修订 `2026112721`，`rockchip/armv8`，包架构 `aarch64_generic`）的 LuCI 管理插件。单个 `.run` 包含 LuCI 插件 APK 和官方 sing-box 1.14.9 OpenWrt APK；不内置面板或代理配置。插件保存完整 JSON 原始文件，并用本机 `sing-box check` 校验，不改写配置内容。
+适用于已确认的 FriendlyElec NanoPi R3S LTS、iStoreOS 25.12.6（修订 `2026112721`，`rockchip/armv8`，包架构 `aarch64_generic`）的 LuCI 管理插件。单个 `.run` 包含 LuCI 插件 APK 和官方 sing-box 1.14.10 OpenWrt APK；不内置面板或代理配置。插件保存完整 JSON 原始文件，并用本机 `sing-box check` 校验，不改写配置内容。
 
 **状态：旧版插件已在 R3S 通过 iStore 安装；用户确认在 TUN 配置加入 `auto_redirect: true` 后，直连和代理均可访问。新版页面、订阅下载、核心 APK 集成及其余真机场景仍待验收。** 当前构建使用 OpenWrt 25.12.6 `rockchip/armv8` 官方 SDK；在完成 A01–A18 的真机项目后，才能将 `.run` 标记为正式可用。
 
 ## 安装前提
 
 - 目标设备输出已锁定：`aarch64`、iStoreOS `25.12.6` / `2026112721`、`aarch64_generic`、`friendlyarm,nanopi-r3s-lts`、`/usr/bin/apk`。
-- `.run` 内嵌[官方 v1.14.9 发布的 OpenWrt aarch64_generic APK](https://github.com/SagerNet/sing-box/releases/tag/v1.14.9)，SHA-256 为 `e182a979ab0ba7b177632f29c020be01a2465bac7dc2486163c199c8b5d3ddbb`；构建和安装时均校验该哈希。它安装 `/usr/bin/sing-box`，并按官方包内容安装其原生默认 UCI 配置、JSON 和 init 脚本；本插件不编辑这些文件，也不启动原生服务。
+- `.run` 内嵌[官方 v1.14.10 发布的 OpenWrt aarch64_generic APK](https://github.com/SagerNet/sing-box/releases/tag/v1.14.10)，SHA-256 为 `39d1cfac5cea20e6d7fb33117c3be831a9f714a14881abb1c032e15c54cb1f54`；构建和安装时均校验该哈希。它安装 `/usr/bin/sing-box`，并按官方包内容安装其原生默认 UCI 配置、JSON 和 init 脚本；本插件不编辑这些文件，也不启动原生服务。
 - 可用的软件源需提供 `luci-base`、`rpcd`、`jsonfilter`、`curl`、`ca-bundle`，以及官方核心 APK 声明的 `firewall4`、`kmod-inet-diag`、`kmod-nft-queue`、`kmod-tun`。安装脚本不会跳过依赖验证。
 - 含 TUN 的配置还需要固件提供相应内核模块、权限和网络环境。插件不自动设置防火墙、DNS、路由或 TUN。
 - R3S 上使用 `auto_route` 的用户配置已通过加入 `auto_redirect: true` 恢复直连和代理访问；这是用户 JSON 中的设置，插件不会自动注入。
@@ -24,7 +24,7 @@
 SDK_DIR=/path/to/openwrt-sdk-25.12.6-rockchip-armv8 ./scripts/build-run.sh
 ```
 
-构建脚本默认下载并校验官方核心 APK；也可用 `CORE_APK=/path/to/sing-box_1.14.9_openwrt_aarch64_generic.apk` 指定已下载的相同文件。生成 `dist/luci-app-singbox-v0.1.0-arm64.run`、同名 `.sha256`，以及 `dist/payload/` 下的两个 APK。GitHub Actions 执行相同构建与 `.run --check`。目标 iStoreOS 25.12.6 使用 apk，因此不生成 IPK。
+构建脚本默认下载并校验官方核心 APK；也可用 `CORE_APK=/path/to/sing-box_1.14.10_openwrt_aarch64_generic.apk` 指定已下载的相同文件。生成 `dist/luci-app-singbox-v0.1.0-arm64.run`、同名 `.sha256`，以及 `dist/payload/` 下的两个 APK。GitHub Actions 执行相同构建与 `.run --check`。目标 iStoreOS 25.12.6 使用 apk，因此不生成 IPK。
 
 ## 安装与使用
 
@@ -35,6 +35,8 @@ sh /tmp/luci-app-singbox-v0.1.0-arm64.run
 ```
 
 若设备上已有旧版服务和配置（`singbox-lite`），新版 `.run` 会复制其配置、备份、UCI 设置，记录运行与自启状态，安装新版后清理旧路径；已安装的旧版包会在安装前卸载。迁移会短暂停止服务。旧版自定义多时段设置无法无损转换为单条 Cron 表达式时，自动更新会暂停。迁移待 R3S 真机验收。
+
+若现有 SingBox 服务正在运行，安装器在升级核心并校验版本后会重启该服务，使运行中的进程使用新核心。核心升级后的配置兼容性与网络连通性待 R3S 真机验收。
 
 随后打开 **服务 → SingBox**。运行状态逐行显示；“未运行”为红色，“运行中”为绿色，启动、停止、重启按钮分别为蓝、红、黑色。下方依次为“启动”“配置管理”“开机自启”标签。启动页可选择配置，并在选择框旁上传本地 `.json`；配置管理页底部列出所有配置的名称、类型、最近更新时间及逐条“更新”“删除”操作。本地导入配置不能更新，已选中或正在运行的配置不能删除。填写名称与 HTTP/HTTPS 订阅 URL 后可下载配置。名称为必填项，空白时输入框标红；配置 ID 由后台生成并在界面隐藏。重复名称会要求确认替换。下载内容仍须通过 JSON 与 `sing-box check` 校验后才会保存，失败时保留旧文件。右下角 LuCI 保存按钮保存设置和启动配置选择，但不会启动服务；运行中切换配置会要求确认并重启。定时更新默认关闭，使用五段 Cron 表达式，例如 `0 9,19 * * *`。启动时从实际运行的 JSON 中读取官方 API dashboard 与 Clash API 监听设置；两个面板按钮分别打开 `/dashboard/` 和 `/ui/`。若 API 仅监听路由器的 `127.0.0.1`，LAN 浏览器无法直连，页面会提示。软件包名为 `luci-app-singbox`，服务和 UCI 标识均为 `singbox`。
 

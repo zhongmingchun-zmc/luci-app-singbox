@@ -11,13 +11,18 @@ command -v ubus >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1 || fail
 board=$(ubus -S call system board 2>/dev/null | jsonfilter -e '@.board_name' 2>/dev/null) || fail '无法读取设备型号'
 [ "$board" = 'friendlyarm,nanopi-r3s-lts' ] || fail '仅支持已确认的 NanoPi R3S LTS'
 command -v apk >/dev/null 2>&1 || fail '未找到 apk 包管理器'
-[ -f ./luci-app-singbox-0.1.0-r2.apk ] && [ -f ./sing-box_1.14.9_openwrt_aarch64_generic.apk ] || fail '安装包文件缺失'
-echo 'e182a979ab0ba7b177632f29c020be01a2465bac7dc2486163c199c8b5d3ddbb  ./sing-box_1.14.9_openwrt_aarch64_generic.apk' | sha256sum -c - >/dev/null || fail '核心 APK 完整性校验失败'
+[ -f ./luci-app-singbox-0.1.0-r2.apk ] && [ -f ./sing-box_1.14.10_openwrt_aarch64_generic.apk ] || fail '安装包文件缺失'
+echo '39d1cfac5cea20e6d7fb33117c3be831a9f714a14881abb1c032e15c54cb1f54  ./sing-box_1.14.10_openwrt_aarch64_generic.apk' | sha256sum -c - >/dev/null || fail '核心 APK 完整性校验失败'
 available=$(df -k /overlay 2>/dev/null | awk 'NR==2 {print $4}')
 case "$available" in ''|*[!0-9]*) fail '无法确认可用空间';; esac
 [ "$available" -ge 122880 ] || fail '可用空间不足 120 MiB'
 if [ -e /usr/bin/sing-box ] && ! apk info -e sing-box >/dev/null 2>&1; then
  fail '发现其他来源的 sing-box 核心；请先手动处理文件归属冲突'
+fi
+current_running=0
+if [ -x /usr/libexec/singbox/control.sh ]; then
+ ubus -S call service list '{"name":"singbox"}' 2>/dev/null |
+  jsonfilter -e '@.*.instances.*.pid' 2>/dev/null | grep -q '[0-9]' && current_running=1
 fi
 legacy=0
 if apk info -e luci-app-singbox-lite >/dev/null 2>&1 || [ -f /etc/config/singbox-lite ] || [ -d /etc/singbox-lite ]; then
@@ -41,7 +46,7 @@ if apk info -e luci-app-singbox-lite >/dev/null 2>&1 || [ -f /etc/config/singbox
   apk del luci-app-singbox-lite || fail '旧版插件卸载失败，未安装新版'
  fi
 fi
-apk add --allow-untrusted ./sing-box_1.14.9_openwrt_aarch64_generic.apk ./luci-app-singbox-0.1.0-r2.apk || fail 'apk 安装失败；旧设置备份保留在 /etc/singbox/migration-uci'
+apk add --allow-untrusted ./sing-box_1.14.10_openwrt_aarch64_generic.apk ./luci-app-singbox-0.1.0-r2.apk || fail 'apk 安装失败；旧设置备份保留在 /etc/singbox/migration-uci'
 if [ "$legacy" = 1 ]; then
  [ ! -f /etc/singbox/migration-uci ] || fail '旧设置迁移未完成'
  if [ -f /etc/crontabs/root ]; then
@@ -55,5 +60,8 @@ if [ "$legacy" = 1 ]; then
  rm -f /etc/config/singbox-lite
  rm -rf /var/run/singbox-lite
 fi
-[ -x /usr/bin/sing-box ] && /usr/bin/sing-box version | grep -q '1.14.9' || fail '核心安装后版本校验失败'
-printf 'SingBox 与官方 sing-box 1.14.9 核心已安装；请到「服务 → SingBox」查看。\n'
+[ -x /usr/bin/sing-box ] && /usr/bin/sing-box version | grep -q '1.14.10' || fail '核心安装后版本校验失败'
+if [ "$current_running" = 1 ]; then
+ /usr/libexec/singbox/control.sh restart | grep -q '"ok":true' || fail '核心已升级，但插件服务重启失败'
+fi
+printf 'SingBox 与官方 sing-box 1.14.10 核心已安装；请到「服务 → SingBox」查看。\n'

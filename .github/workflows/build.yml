@@ -29,14 +29,15 @@ jobs:
         run: |
           sh dist/luci-app-singbox-v0.1.0-arm64.run --check
           test -s dist/payload/luci-app-singbox-0.1.0-r2.apk
-          test -s dist/payload/sing-box_1.14.9_openwrt_aarch64_generic.apk
-          echo 'e182a979ab0ba7b177632f29c020be01a2465bac7dc2486163c199c8b5d3ddbb  dist/payload/sing-box_1.14.9_openwrt_aarch64_generic.apk' | sha256sum -c -
+          test -s dist/payload/sing-box_1.14.10_openwrt_aarch64_generic.apk
+          echo '39d1cfac5cea20e6d7fb33117c3be831a9f714a14881abb1c032e15c54cb1f54  dist/payload/sing-box_1.14.10_openwrt_aarch64_generic.apk' | sha256sum -c -
           sdk/staging_dir/host/bin/apk adbdump dist/payload/luci-app-singbox-0.1.0-r2.apk > package-metadata.txt
           grep -q 'arch: noarch' package-metadata.txt
           grep -q 'pre-upgrade:' package-metadata.txt
           grep -q 'pre-deinstall:' package-metadata.txt
-          sdk/staging_dir/host/bin/apk adbdump dist/payload/sing-box_1.14.9_openwrt_aarch64_generic.apk > core-metadata.txt
+          sdk/staging_dir/host/bin/apk adbdump dist/payload/sing-box_1.14.10_openwrt_aarch64_generic.apk > core-metadata.txt
           grep -q 'name: sing-box' core-metadata.txt
+          grep -q 'version: 1.14.10-r0' core-metadata.txt
           grep -q 'arch: aarch64_generic' core-metadata.txt
           sha256sum -c dist/luci-app-singbox-v0.1.0-arm64.run.sha256
       - uses: actions/upload-artifact@v4
