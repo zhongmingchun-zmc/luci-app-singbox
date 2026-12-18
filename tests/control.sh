@@ -78,6 +78,11 @@ JSON
 printf '{"edited":true}\n' > "$root/state/uploads/abc123"
 "$ctl" import home '编辑后的名称' abc123 1 subscription https://example.invalid/new >/dev/null
 "$ctl" view home | python3 -c 'import json,sys,base64; d=json.load(sys.stdin); assert d["name"] == "编辑后的名称" and d["url"] == "https://example.invalid/new" and b"edited" in base64.b64decode(d["content"])'
+cp "$root/data/configs/home.json" "$root/edited-before.json"
+"$ctl" edit home '仅修改元数据' http://example.invalid/changed >/dev/null
+cmp "$root/edited-before.json" "$root/data/configs/home.json"
+"$ctl" view home | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["name"] == "仅修改元数据" and d["url"] == "http://example.invalid/changed"'
+if "$ctl" edit home Second http://example.invalid/changed > "$root/result"; then echo 'duplicate edit name accepted' >&2; exit 1; fi
 python3 -c 'from pathlib import Path; p=Path("'$root'/state/client.log"); p.write_text("\n".join(map(str,range(520)))+"\n")'
 "$ctl" trim-logs
 [ "$(wc -l < "$root/state/client.log")" -eq 500 ]

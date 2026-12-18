@@ -7,7 +7,7 @@ UPLOADS=/var/run/singbox/uploads
 MAX=10485760
 if [ "${1:-}" = list ]; then
  cat <<'JSON'
-{"status":{},"profiles":{},"view":{"id":""},"logs":{},"log_write":{"message":""},"log_clear":{"kind":""},"download":{"id":"","name":"","url":"","replace":0},"update":{"id":""},"select":{"id":"","apply":0},"start":{},"stop":{},"restart":{},"delete":{"id":""},"settings":{"auto":0,"times":"","delay":0,"panel":"","boot":0},"upload_begin":{},"upload_chunk":{"token":"","data":""},"upload_finish":{"token":"","id":"","name":"","replace":0,"source":"","url":""},"upload_abort":{"token":""}}
+{"status":{},"profiles":{},"view":{"id":""},"edit":{"id":"","name":"","url":""},"logs":{},"log_write":{"message":""},"log_clear":{"kind":""},"download":{"id":"","name":"","url":"","replace":0},"update":{"id":""},"select":{"id":"","apply":0},"start":{},"stop":{},"restart":{},"delete":{"id":""},"settings":{"auto":0,"times":"","delay":0,"panel":"","boot":0},"upload_begin":{},"upload_chunk":{"token":"","data":""},"upload_finish":{"token":"","id":"","name":"","replace":0,"source":"","url":""},"upload_abort":{"token":""}}
 JSON
  exit 0
 fi
@@ -30,6 +30,7 @@ case "${2:-}" in
  status) "$CTL" status || :;;
  profiles) "$CTL" list || :;;
  view) "$CTL" view "$(arg id)" || :;;
+ edit) "$CTL" edit "$(arg id)" "$(arg name)" "$(arg url)" || :;;
  logs) "$CTL" logs || :;;
  log_write) "$CTL" log-write "$(arg message)" || :;;
  log_clear) "$CTL" log-clear "$(arg kind)" || :;;

@@ -335,6 +335,20 @@ view_profile() {
   "$id" "$(json_quote "$(profile "$id" name)")" "$(json_quote "$(profile "$id" source)")" \
   "$(json_quote "$(profile "$id" url)")" "$(base64 < "$file" | tr -d '\n')"
 }
+edit_profile() {
+ id=$1; name=$2; url=$3
+ valid_id "$id" && exists "$id" || fail '配置不存在'
+ valid_name "$name" || fail '名称无效'
+ other=$(id_for_name "$name")
+ [ -z "$other" ] || [ "$other" = "$id" ] || fail '同名配置已存在'
+ source=$(profile "$id" source)
+ if [ "$source" = subscription ]; then valid_url "$url" || fail '订阅 URL 无效'; fi
+ "$UCI" set "singbox.$id.name=$name"
+ if [ "$source" = subscription ]; then "$UCI" set "singbox.$id.url=$url"; fi
+ "$UCI" commit singbox
+ chmod 600 /etc/config/singbox 2>/dev/null || :
+ ok '配置已更新'
+}
 case "$ACTION" in
  status) status;;
  list) list_profiles;;
@@ -346,6 +360,7 @@ case "$ACTION" in
   UPDATED=0; do_update "$id"
   [ "$UPDATED" != 0 ] || restart_internal;;
  view) view_profile "${1:-}";;
+ edit) lock; edit_profile "${1:-}" "${2:-}" "${3:-}";;
  logs) log_data;;
  trim-logs) ensure_dirs; trim_log "$STATE/client.log"; trim_log "$STATE/core.log";;
  log-write)

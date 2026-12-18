@@ -5,11 +5,12 @@
 'require poll';
 
 const methods = {};
-const params = { view: ['id'], log_write: ['message'], log_clear: ['kind'], download: ['id','name','url','replace'], update: ['id'], delete: ['id'], select: ['id','apply'], settings: ['auto','times','delay','panel','boot'], upload_chunk: ['token','data'], upload_finish: ['token','id','name','replace','source','url'], upload_abort: ['token'] };
-for (const method of ['status','profiles','view','logs','log_write','log_clear','download','update','select','start','stop','restart','delete','settings','upload_begin','upload_chunk','upload_finish','upload_abort'])
+const params = { view: ['id'], edit: ['id','name','url'], log_write: ['message'], log_clear: ['kind'], download: ['id','name','url','replace'], update: ['id'], delete: ['id'], select: ['id','apply'], settings: ['auto','times','delay','panel','boot'], upload_chunk: ['token','data'], upload_finish: ['token','id','name','replace','source','url'], upload_abort: ['token'] };
+for (const method of ['status','profiles','view','edit','logs','log_write','log_clear','download','update','select','start','stop','restart','delete','settings','upload_begin','upload_chunk','upload_finish','upload_abort'])
  methods[method] = rpc.declare({ object: 'singbox', method, params: params[method] || [] });
 const btn = (label, click) => E('button', { 'class':'btn cbi-button', 'type':'button', click }, label);
 const row = (label, field) => E('div', { 'class':'cbi-value' }, [E('label', { 'class':'cbi-value-title' }, label), E('div', { 'class':'cbi-value-field' }, field)]);
+const modalField = (label, field) => E('div', { style:'display:flex;flex-direction:column;gap:6px;margin-bottom:16px;width:100%' }, [E('label', { style:'font-weight:600' }, label), field]);
 const decode = data => new TextDecoder().decode(Uint8Array.from(atob(data || ''), ch => ch.charCodeAt(0)));
 const pretty = data => JSON.stringify(JSON.parse(data), null, 2);
 
@@ -28,7 +29,8 @@ return view.extend({
   this.logLevel = E('select', { 'class':'cbi-input-select', change:() => this.renderLogs() }, ['全部','trace','debug','info','warn','error','fatal','panic'].map(x => E('option', { value:x }, x)));
   this.coreLevel = E('select', { 'class':'cbi-input-select', change:() => this.setCoreLevel() }, ['trace','debug','info','warn','error','fatal','panic'].map(x => E('option', { value:x }, x)));
   this.logLevel.value = '全部'; this.logKind = 'client'; this.logData = { client:'', core:'' };
-  const logTabs = E('div', { style:'display:flex;gap:8px;margin-bottom:12px' }, [btn('客户端日志', () => this.selectLog('client')), btn('内核日志', () => this.selectLog('core'))]);
+  this.logButtons = { client:btn('客户端日志', () => this.selectLog('client')), core:btn('内核日志', () => this.selectLog('core')) };
+  const logTabs = E('div', { style:'display:flex;gap:8px;margin-bottom:12px' }, Object.values(this.logButtons));
   this.tabs = {
    start: E('div', { 'class':'cbi-section' }, [row('启动配置', this.profileSelect), row('启用定时更新', this.auto), row('Cron 表达式', E('div', {}, [this.times, this.last]))]),
    profiles: E('div', { 'class':'cbi-section' }, [btn('新增配置', () => this.profileModal()), table]),
@@ -38,7 +40,7 @@ return view.extend({
    ]), this.logText])
   };
   this.tabButtons = {}; const tabBar = E('div', { 'class':'cbi-tabmenu', style:'display:flex;gap:8px;flex-wrap:wrap;margin:1rem 0' });
-  for (const [key,label] of [['start','启动'],['profiles','配置管理'],['boot','开机自启'],['logs','日志']]) {
+  for (const [key,label] of [['start','首页'],['profiles','配置管理'],['boot','开机自启'],['logs','日志']]) {
    const b = btn(label, () => this.showTab(key)); this.tabButtons[key] = b; tabBar.appendChild(b);
   }
   this.startButton = btn('启动', () => this.action('start')); this.startButton.style.cssText = 'background:#2563eb;color:#fff;border-color:#2563eb';
@@ -47,7 +49,7 @@ return view.extend({
   const root = E('div', { 'class':'cbi-map' }, [E('h2', 'SingBox'), E('div', { 'class':'cbi-section' }, [E('h3','运行状态'), this.stateLine,
    this.startButton, this.stopButton, this.restartButton, btn('打开官方面板', () => this.openPanel('official')), btn('打开 Clash 面板', () => this.openPanel('clash'))]),
    tabBar, ...Object.values(this.tabs)]);
-  this.showTab('start'); this.refresh(data[0], data[1]);
+  this.showTab('start'); this.selectLog('client'); this.refresh(data[0], data[1]);
   this._poller = () => Promise.all([methods.status(), methods.profiles()]).then(async values => {
    if (!root.isConnected) { poll.remove(this._poller); return; }
    if (!this.busy) this.refresh(values[0], values[1], true);
@@ -62,10 +64,23 @@ return view.extend({
  },
  showTab: function(key) {
   this.activeTab = key;
-  for (const name of Object.keys(this.tabs)) { this.tabs[name].style.display = name === key ? '' : 'none'; this.tabButtons[name].style.fontWeight = name === key ? '700' : ''; }
+  for (const name of Object.keys(this.tabs)) {
+   const selected = name === key;
+   this.tabs[name].style.display = selected ? '' : 'none';
+   this.tabButtons[name].style.fontWeight = selected ? '700' : '';
+   this.tabButtons[name].style.borderBottom = selected ? '3px solid #111' : '3px solid transparent';
+  }
   if (key === 'logs') { this.loadLogs(); this.loadCoreLevel(); }
  },
- selectLog: function(kind) { this.logKind = kind; this.renderLogs(); },
+ selectLog: function(kind) {
+  this.logKind = kind;
+  for (const name of Object.keys(this.logButtons)) {
+   const selected = name === kind;
+   this.logButtons[name].style.fontWeight = selected ? '700' : '';
+   this.logButtons[name].style.borderBottom = selected ? '3px solid #111' : '3px solid transparent';
+  }
+  this.renderLogs();
+ },
  loadLogs: async function() {
   try { const r = await methods.logs(); if (r && r.ok) { this.logData = { client:decode(r.client), core:decode(r.core) }; this.renderLogs(); } } catch (_) {}
  },
@@ -103,7 +118,13 @@ return view.extend({
   this.profileRows.replaceChildren(...(this.profiles.length ? this.profiles.map(p => {
    const actions = E('div', { style:'display:flex;justify-content:center;gap:4px;flex-wrap:wrap' }, [
     btn('查看', () => this.profileModal(p, true)), btn('编辑', () => this.profileModal(p, false)),
-    btn('更新', () => this.call('update', [p.id])), btn('删除', () => { if (window.confirm('确定删除配置？')) this.call('delete', [p.id]); })]);
+    btn('更新', () => this.call('update', [p.id])), btn('删除', () => {
+     if (!window.confirm('确定删除配置“' + p.name + '”？')) return;
+     if (!window.confirm('再次确认删除“' + p.name + '”及其本地配置文件？')) return;
+     this.call('delete', [p.id]);
+    })]);
+   actions.children[2].style.cssText = 'background:#0ea5e9;color:#fff;border-color:#0ea5e9';
+   actions.children[3].style.cssText = 'background:#dc2626;color:#fff;border-color:#dc2626';
    actions.children[2].disabled = p.source !== 'subscription'; actions.children[3].disabled = p.id === state.selected || p.id === state.actual;
    return E('tr', {}, [E('td', { style:'text-align:center' }, p.name), E('td', { style:'text-align:center' }, p.source === 'subscription' ? '订阅链接' : '本地导入'),
     E('td', { style:'text-align:center' }, p.updated || '--'), E('td', { style:'text-align:center' }, actions)]);
@@ -139,40 +160,67 @@ return view.extend({
   } finally { if (token) await methods.upload_abort(token); }
  },
  profileModal: async function(profile, readOnly) {
-  let detail = null; if (profile) { detail = await methods.view(profile.id); if (!detail || !detail.ok) { this.log(detail && detail.error || '读取配置失败'); return; } }
-  const source = E('select', { 'class':'cbi-input-select' }, [E('option', { value:'subscription' }, '订阅链接'), E('option', { value:'local' }, '本地导入')]);
-  source.value = detail ? detail.source : 'subscription'; source.disabled = !!profile;
-  const name = E('input', { 'class':'cbi-input-text', type:'text', maxlength:120, value:detail ? detail.name : '' });
-  const url = E('input', { 'class':'cbi-input-text', type:'password', maxlength:2048, value:detail ? detail.url : '', placeholder:'http:// 或 https://' });
-  const file = E('input', { type:'file', accept:'.json,application/json' });
-  const editor = E('textarea', { 'class':'cbi-input-textarea', style:'width:100%;min-height:360px;font-family:monospace;tab-size:2', spellcheck:'false' });
-  if (detail) { try { editor.value = pretty(decode(detail.content)); } catch (_) { editor.value = decode(detail.content); } }
-  const urlRow = row('订阅 URL', url), fileRow = row('本地 .json', file), editorRow = row('JSON 配置', editor);
-  const sync = () => { urlRow.style.display = source.value === 'subscription' ? '' : 'none'; fileRow.style.display = !detail && source.value === 'local' ? '' : 'none'; editorRow.style.display = detail ? '' : 'none'; };
+  let detail = null;
+  if (profile) {
+   detail = await methods.view(profile.id);
+   if (!detail || !detail.ok) { this.log(detail && detail.error || '读取配置失败'); return; }
+  }
+  const close = btn('关闭', () => ui.hideModal());
+  const footer = buttons => E('div', { style:'display:flex;justify-content:flex-end;gap:8px;margin-top:18px' }, buttons);
+  const frame = children => E('div', { style:'width:100%;max-width:760px;box-sizing:border-box' }, children);
+  if (readOnly) {
+   let content = decode(detail.content);
+   try { content = pretty(content); } catch (_) {}
+   ui.showModal('查看配置', [frame([
+    E('pre', { style:'box-sizing:border-box;width:100%;height:60vh;min-height:280px;overflow:auto;white-space:pre;tab-size:2;background:#1e1e1e;color:#eee;padding:16px;margin:0' }, content),
+    footer([close])
+   ])]);
+   return;
+  }
+  const inputStyle = 'box-sizing:border-box;width:100%;max-width:none';
+  const name = E('input', { 'class':'cbi-input-text', type:'text', maxlength:120, value:detail ? detail.name : '', style:inputStyle });
+  const url = E('input', { 'class':'cbi-input-text', type:'text', maxlength:2048, value:detail ? detail.url : '', placeholder:'http:// 或 https://', style:inputStyle });
+  const nameField = modalField('名称（必填）', name);
+  const urlField = modalField('订阅 URL', url);
+  if (detail) {
+   const save = btn('保存', async () => {
+    const title = name.value.trim(), link = url.value.trim();
+    if (!title) { name.style.borderColor = '#dc2626'; name.focus(); return; }
+    if (detail.source === 'subscription' && !/^https?:\/\/.+/.test(link)) { url.style.borderColor = '#dc2626'; url.focus(); return; }
+    const r = await this.call('edit', [detail.id, title, detail.source === 'subscription' ? link : '']);
+    if (r) ui.hideModal();
+   });
+   ui.showModal('编辑配置', [frame([nameField, ...(detail.source === 'subscription' ? [urlField] : []), footer([close, save])])]);
+   return;
+  }
+  const source = E('select', { 'class':'cbi-input-select', style:inputStyle }, [E('option', { value:'subscription' }, '订阅链接'), E('option', { value:'local' }, '本地导入')]);
+  const file = E('input', { type:'file', accept:'.json,application/json', style:inputStyle });
+  const fileField = modalField('本地 .json', file);
+  const sync = () => { urlField.style.display = source.value === 'subscription' ? '' : 'none'; fileField.style.display = source.value === 'local' ? '' : 'none'; };
   source.addEventListener('change', sync); sync();
-  if (readOnly) { source.disabled = true; name.readOnly = true; url.readOnly = true; editor.readOnly = true; }
-  const controls = [btn('格式化 JSON', () => { try { editor.value = pretty(editor.value); } catch (_) { this.log('JSON 格式错误'); } }),
-   btn('关闭', () => ui.hideModal())];
-  if (!readOnly) controls.push(btn(detail ? '保存' : '添加', async () => {
-   const title = name.value.trim(); if (!title) { name.style.borderColor = '#dc2626'; this.log('请填写名称'); return; }
+  const add = btn('添加', async () => {
+   const title = name.value.trim();
+   if (!title) { name.style.borderColor = '#dc2626'; name.focus(); return; }
    try {
+    const replace = this.profiles.some(p => p.name === title);
+    if (replace && !window.confirm('同名配置已存在，确定替换？')) return;
     let r;
-    if (!detail && source.value === 'subscription') {
-     if (!/^https?:\/\//.test(url.value.trim())) throw new Error('请填写 HTTP/HTTPS 订阅 URL');
-     const replace = this.profiles.some(p => p.name === title); if (replace && !window.confirm('同名配置已存在，确定替换？')) return;
-     r = await methods.download('', title, url.value.trim(), replace ? 1 : 0);
+    if (source.value === 'subscription') {
+     const link = url.value.trim();
+     if (!/^https?:\/\/.+/.test(link)) { url.style.borderColor = '#dc2626'; url.focus(); return; }
+     r = await methods.download('', title, link, replace ? 1 : 0);
     } else {
-     let content = editor.value;
-     if (!detail) { if (!file.files[0]) throw new Error('请选择 .json 文件'); content = await file.files[0].text(); }
+     if (!file.files[0]) { file.style.borderColor = '#dc2626'; file.focus(); return; }
+     const content = await file.files[0].text();
      pretty(content);
-     r = await this.uploadText(content, detail ? detail.id : '', title, source.value, url.value.trim(), !!detail || this.profiles.some(p => p.name === title));
+     r = await this.uploadText(content, '', title, 'local', '', replace);
     }
     if (!r || !r.ok) throw new Error(r && r.error || '保存失败');
     this.log(r.message || '配置已保存'); ui.hideModal(); this.refresh(await methods.status(), await methods.profiles());
    } catch (e) { this.log(e.message || String(e)); }
-  }));
-  ui.showModal(readOnly ? '查看配置' : detail ? '编辑配置' : '新增配置', [row('类型', source), row('名称（必填）', name), urlRow, fileRow, editorRow,
-   E('div', { 'class':'right', style:'display:flex;justify-content:flex-end;gap:8px;margin-top:12px' }, controls)]);
+  });
+  add.style.cssText = 'background:#16a34a;color:#fff;border-color:#16a34a';
+  ui.showModal('新增配置', [frame([modalField('类型', source), nameField, urlField, fileField, footer([close, add])])]);
  },
  saveSettings: function() {
   const times = this.times.value.trim(), delay = Number(this.delay.value);

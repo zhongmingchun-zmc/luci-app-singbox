@@ -2,6 +2,6 @@
  "luci-app-singbox": {
   "description": "Manage SingBox",
   "read": { "ubus": { "singbox": [ "status", "profiles", "view", "logs" ] } },
-  "write": { "ubus": { "singbox": [ "download", "update", "select", "start", "stop", "restart", "delete", "settings", "log_write", "log_clear", "upload_begin", "upload_chunk", "upload_finish", "upload_abort" ] } }
+  "write": { "ubus": { "singbox": [ "edit", "download", "update", "select", "start", "stop", "restart", "delete", "settings", "log_write", "log_clear", "upload_begin", "upload_chunk", "upload_finish", "upload_abort" ] } }
  }
 }
