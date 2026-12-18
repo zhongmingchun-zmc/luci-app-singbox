@@ -11,6 +11,7 @@ CORE=${SB_CORE:-/usr/bin/sing-box}
 INIT=${SB_INIT:-/etc/init.d/singbox}
 CRON=${SB_CRON:-/etc/crontabs/root}
 MAX=10485760
+LOG_LINES=500
 ACTION=${1:-}
 shift || :
 
@@ -236,7 +237,7 @@ replace_file() {
  id=$1; tmp=$2; name=$3; source=$4; url=$5
  old=$CONFIGS/$id.json; backup=$BACKUPS/$id.json
  was_running=0; [ -n "$(running_pid)" ] && [ "$(running_id)" = "$id" ] && was_running=1
- if [ -f "$old" ] && cmp -s "$old" "$tmp"; then rm -f "$tmp"; record '无更新'; ok '内容无变化'; return; fi
+ if [ -f "$old" ] && cmp -s "$old" "$tmp"; then rm -f "$tmp"; UPDATED=0; save_profile "$id" "$name" "$source" "$url"; record '无更新'; ok '内容无变化'; return; fi
  if [ -f "$old" ]; then
   bt=$(mktemp "$BACKUPS/.backup.XXXXXX") || fail '备份失败'
   cp "$old" "$bt" && chmod 600 "$bt" && mv -f "$bt" "$backup" || fail '备份失败'
@@ -256,6 +257,7 @@ replace_file() {
   write_panels "$id"
  fi
  save_profile "$id" "$name" "$source" "$url"
+ UPDATED=1
  record '更新成功'
  ok '配置已保存'
 }
@@ -298,22 +300,67 @@ apply_settings() {
  "$UCI" commit singbox
  chmod 600 /etc/config/singbox 2>/dev/null || :
  cron_tmp=$(mktemp "${CRON}.XXXXXX") || fail '无法更新 cron'
- [ ! -f "$CRON" ] || sed '/# singbox-managed$/d' "$CRON" > "$cron_tmp"
+ [ ! -f "$CRON" ] || sed '/# singbox-managed$/d; /# singbox-log-managed$/d' "$CRON" > "$cron_tmp"
  [ "$auto" = 0 ] || printf '%s /usr/libexec/singbox/update.sh scheduled # singbox-managed\n' "$normalized" >> "$cron_tmp"
+ printf '* * * * * /usr/libexec/singbox/control.sh trim-logs >/dev/null 2>&1 # singbox-log-managed\n' >> "$cron_tmp"
  chmod 600 "$cron_tmp"; mv -f "$cron_tmp" "$CRON" || fail '无法更新 cron'
  /etc/init.d/cron reload >/dev/null 2>&1 || :
  if [ "$boot" = 1 ]; then "$INIT" enable >/dev/null 2>&1 || fail '启用开机启动失败'
  else "$INIT" disable >/dev/null 2>&1 || fail '关闭开机启动失败'; cancel_delay; fi
  ok '设置已保存'
 }
+trim_log() {
+ file=$1
+ [ -f "$file" ] || : > "$file"
+ [ ! -L "$file" ] || fail '日志文件不可用'
+ lines=$(wc -l < "$file")
+ if [ "$lines" -gt "$LOG_LINES" ]; then
+  tmp=$(mktemp "$STATE/.log.XXXXXX") || fail '日志空间不足'
+  tail -n "$LOG_LINES" "$file" > "$tmp"
+  cat "$tmp" > "$file"
+  rm -f "$tmp"
+ fi
+}
+log_data() {
+ ensure_dirs
+ trim_log "$STATE/client.log"; trim_log "$STATE/core.log"
+ printf '{"ok":true,"client":"%s","core":"%s"}\n' \
+  "$(base64 < "$STATE/client.log" | tr -d '\n')" "$(base64 < "$STATE/core.log" | tr -d '\n')"
+}
+view_profile() {
+ id=$1; valid_id "$id" && exists "$id" || fail '配置不存在'
+ file=$CONFIGS/$id.json
+ [ -f "$file" ] && [ ! -L "$file" ] && [ "$(wc -c < "$file")" -le "$MAX" ] || fail '配置文件不可用'
+ printf '{"ok":true,"id":"%s","name":"%s","source":"%s","url":"%s","content":"%s"}\n' \
+  "$id" "$(json_quote "$(profile "$id" name)")" "$(json_quote "$(profile "$id" source)")" \
+  "$(json_quote "$(profile "$id" url)")" "$(base64 < "$file" | tr -d '\n')"
+}
 case "$ACTION" in
  status) status;;
  list) list_profiles;;
  download) lock; do_download "${1:-}" "${2:-}" "${3:-}" "${4:-0}";;
  update) lock; do_update "${1:-}";;
+ scheduled-update)
+  lock; [ -n "$(running_pid)" ] || exit 0
+  ensure_selected; [ "$(profile "$id" source)" = subscription ] || exit 0
+  UPDATED=0; do_update "$id"
+  [ "$UPDATED" != 0 ] || restart_internal;;
+ view) view_profile "${1:-}";;
+ logs) log_data;;
+ trim-logs) ensure_dirs; trim_log "$STATE/client.log"; trim_log "$STATE/core.log";;
+ log-write)
+  ensure_dirs; message=${1:-}; [ "${#message}" -le 300 ] || fail '日志内容过长'
+  message=$(printf '%s' "$message" | tr '\r\n' '  ')
+  printf '%s | %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$message" >> "$STATE/client.log"
+  trim_log "$STATE/client.log"; ok '已记录';;
+ log-clear)
+  ensure_dirs
+  case "${1:-}" in client|core) : > "$STATE/${1}.log";; *) fail '日志类型无效';; esac
+  ok '已清空';;
  import)
-  lock; id=${1:-}; name=${2:-}; token=${3:-}; replace=${4:-0}
+  lock; id=${1:-}; name=${2:-}; token=${3:-}; replace=${4:-0}; source=${5:-local}; url=${6:-}
   valid_name "$name" && valid_bool "$replace" || fail '参数无效'
+  case "$source" in local) url='';; subscription) valid_url "$url" || fail '订阅 URL 无效';; *) fail '配置类型无效';; esac
   core_ok || fail '未安装兼容的官方 sing-box 核心'
   resolve_import_id "$id" "$name" "$replace"
   case "$token" in *[!a-f0-9]*|'') fail '上传令牌无效';; esac
@@ -321,7 +368,7 @@ case "$ACTION" in
   tmp=$(mktemp "$CONFIGS/.import.XXXXXX") || fail '空间不足'
   trap 'rm -f "$tmp"; rmdir "$STATE/lock" 2>/dev/null || :' EXIT HUP INT TERM
   cp "$src" "$tmp" || fail '空间不足'; rm -f "$src"
-  check_file "$tmp"; replace_file "$id" "$tmp" "$name" local '';;
+  check_file "$tmp"; replace_file "$id" "$tmp" "$name" "$source" "$url";;
  select)
   lock; id=${1:-}; apply=${2:-0}; valid_id "$id" && valid_bool "$apply" && exists "$id" || fail '配置不存在'
   [ -f "$CONFIGS/$id.json" ] || fail '配置文件缺失'

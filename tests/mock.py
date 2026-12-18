@@ -86,6 +86,9 @@ elif name == 'init':
     if action == 'enabled':
         sys.exit(0 if (root / 'enabled').exists() else 1)
     if action in ('start', 'restart'):
+        if action == 'restart':
+            count = root / 'restart-count'
+            count.write_text(str(int(count.read_text()) + 1 if count.exists() else 1))
         if (root / 'fail-next-restart').exists() and action == 'restart':
             (root / 'fail-next-restart').unlink()
             (root / 'pid').unlink(missing_ok=True)

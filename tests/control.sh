@@ -30,6 +30,15 @@ printf '{"second":true}\n' > "$root/download.json"
 if "$ctl" select second 1 > "$root/result"; then echo 'failed switch succeeded' >&2; exit 1; fi
 [ "$("$SB_UCI" get singbox.main.active_config)" = home ]
 "$ctl" status | grep -q '"actual":"home"'
+printf '{ "outbounds": [] }\n' > "$root/download.json"
+before=$(cat "$root/restart-count")
+"$ctl" scheduled-update > "$root/result"
+[ "$(cat "$root/restart-count")" -gt "$before" ]
+"$ctl" view home | python3 -c 'import json,sys,base64; d=json.load(sys.stdin); assert d["source"] == "subscription" and b"outbounds" in base64.b64decode(d["content"])'
+"$ctl" log-write '测试日志' >/dev/null
+"$ctl" logs | python3 -c 'import json,sys,base64; d=json.load(sys.stdin); assert "测试日志" in base64.b64decode(d["client"]).decode()'
+"$ctl" log-clear client >/dev/null
+"$ctl" logs | python3 -c 'import json,sys; assert json.load(sys.stdin)["client"] == ""'
 printf 'broken' > "$root/download.json"
 printf '{ "outbounds": [] }\n' > "$root/expected.json"
 if "$ctl" update home > "$root/result"; then echo 'invalid update succeeded' >&2; exit 1; fi
@@ -45,6 +54,7 @@ grep -q '已恢复旧配置' "$root/result"
 "$ctl" status | grep -q '"state":"stopped"'
 "$ctl" apply-settings 1 '0 9,19 * * *' 10 'http://192.168.1.1:9090/ui/' 0 | grep -q '"ok":true'
 [ "$(grep -c 'singbox-managed' "$root/crontab")" -eq 1 ]
+[ "$(grep -c 'singbox-log-managed' "$root/crontab")" -eq 1 ]
 grep -q '^0 9,19 \* \* \* /usr/libexec/singbox/update.sh' "$root/crontab"
 "$ctl" apply-settings 1 '*/15 8-18 * * 1-5' 10 '' 0 >/dev/null
 [ "$(grep -c 'singbox-managed' "$root/crontab")" -eq 1 ]
@@ -65,4 +75,11 @@ JSON
 "$ctl" status | python3 -c 'import json,sys; p=json.load(sys.stdin)["panels"]; assert p["official_enabled"] and p["official_port"] == "9095" and p["clash_enabled"] and p["clash_controller"] == "0.0.0.0:9090"'
 "$ctl" stop >/dev/null
 "$ctl" status | python3 -c 'import json,sys; assert json.load(sys.stdin)["panels"] == {}'
+printf '{"edited":true}\n' > "$root/state/uploads/abc123"
+"$ctl" import home '编辑后的名称' abc123 1 subscription https://example.invalid/new >/dev/null
+"$ctl" view home | python3 -c 'import json,sys,base64; d=json.load(sys.stdin); assert d["name"] == "编辑后的名称" and d["url"] == "https://example.invalid/new" and b"edited" in base64.b64decode(d["content"])'
+python3 -c 'from pathlib import Path; p=Path("'$root'/state/client.log"); p.write_text("\n".join(map(str,range(520)))+"\n")'
+"$ctl" trim-logs
+[ "$(wc -l < "$root/state/client.log")" -eq 500 ]
+head -n 1 "$root/state/client.log" | grep -qx 20
 echo 'Control tests passed'

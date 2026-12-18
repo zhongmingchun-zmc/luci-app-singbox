@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-singbox
 PKG_VERSION:=0.1.0
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 PKG_LICENSE:=MIT
 
 include $(INCLUDE_DIR)/package.mk
@@ -87,7 +87,7 @@ if [ -f /etc/singbox/restore-running ]; then
  rm -f /etc/singbox/restore-running
  /usr/libexec/singbox/control.sh start >/dev/null 2>&1 || :
 fi
-/etc/init.d/rpcd restart >/dev/null 2>&1 || :
+/etc/init.d/rpcd reload >/dev/null 2>&1 || :
 rm -f /tmp/luci-indexcache
 exit 0
 endef
@@ -98,7 +98,7 @@ define Package/luci-app-singbox/prerm
 /usr/libexec/singbox/control.sh stop >/dev/null 2>&1 || :
 /etc/init.d/singbox disable >/dev/null 2>&1 || :
 if [ -f /etc/crontabs/root ]; then
- sed '/# singbox-managed$$/d' /etc/crontabs/root > /etc/crontabs/root.sb-tmp
+ sed '/# singbox-managed$$/d; /# singbox-log-managed$$/d' /etc/crontabs/root > /etc/crontabs/root.sb-tmp
  chmod 600 /etc/crontabs/root.sb-tmp
  mv -f /etc/crontabs/root.sb-tmp /etc/crontabs/root
  /etc/init.d/cron reload >/dev/null 2>&1 || :
