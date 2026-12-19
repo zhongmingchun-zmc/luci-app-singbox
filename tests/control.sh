@@ -61,7 +61,7 @@ before=$(cat "$root/restart-count")
 [ "$(cat "$root/restart-count")" -eq "$before" ]
 [ -f "$root/fail-next-restart" ]
 cmp "$root/expected-changed.json" "$root/data/configs/home.json"
-"$ctl" logs | python3 -c 'import json,sys; log=json.load(sys.stdin)["client"]; assert "配置校验成功：Home" in log and "配置更新成功：Home" in log; assert "重启内核：Home" not in log'
+"$ctl" logs | python3 -c 'import json,sys; log=json.load(sys.stdin)["client"]; assert "配置校验成功：Home" in log and "配置更新成功：Home" in log; assert "重启内核" not in log'
 unlink "$root/fail-next-restart"
 printf '{"scheduled_change":true}\n' > "$root/download.json"
 : > "$root/fail-next-restart"
@@ -100,6 +100,7 @@ python3 -c 'import json; d=json.load(open("'$root'/uci.json")); assert d["main.a
 grep -q '^\*/5 \* \* \* \* /usr/libexec/singbox/update.sh' "$root/crontab"
 "$ctl" log-clear client >/dev/null
 "$ctl" start >/dev/null
+: > "$root/delay-next-start"
 "$ctl" restart >/dev/null
 "$ctl" stop >/dev/null
 "$ctl" update panels >/dev/null
@@ -115,12 +116,13 @@ import json, sys
 log = json.load(sys.stdin)["client"]
 assert "内容无变化" not in log, log
 expected = [
-    "启动内核：Panels",
-    "启动成功：Panels",
-    "重启内核：Panels",
-    "重启成功：Panels",
-    "停止内核：Panels",
-    "已停止：Panels",
+    "当前配置：Panels",
+    "启动内核",
+    "启动成功",
+    "重启内核",
+    "重启成功",
+    "停止内核",
+    "已停止",
     "开始下载订阅：Panels",
     "订阅下载成功：名称=Panels，链接=http://example.invalid/panels",
     "配置校验成功：Panels",
@@ -150,6 +152,8 @@ cp "$root/data/configs/home.json" "$root/edited-before.json"
 cmp "$root/edited-before.json" "$root/data/configs/home.json"
 "$ctl" view home | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["name"] == "仅修改元数据" and d["url"] == "http://example.invalid/changed" and d["content"] == "{\"edited\":true}\n"'
 if "$ctl" edit home Second http://example.invalid/changed > "$root/result"; then echo 'duplicate edit name accepted' >&2; exit 1; fi
+if "$ctl" save localtest 1 '*/5 * * * *' 25 '' 0 > "$root/result"; then echo 'local auto update accepted' >&2; exit 1; fi
+grep -q '仅链接类型配置支持定时更新' "$root/result"
 "$ctl" start >/dev/null
 : > "$root/fail-next-restart"
 if "$ctl" save home 0 '0 5 * * *' 20 '' 1 > "$root/result"; then echo 'failed atomic save succeeded' >&2; exit 1; fi

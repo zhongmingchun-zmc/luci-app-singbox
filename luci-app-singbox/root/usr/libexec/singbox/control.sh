@@ -161,15 +161,50 @@ ensure_selected() {
  valid_id "$id" && exists "$id" && [ -f "$CONFIGS/$id.json" ] || fail '请先选择有效配置'
 }
 wait_running() {
- i=0; first_pid=''
- while [ "$i" -lt 4 ]; do
-  p=$(running_pid)
-  [ -n "$p" ] || return 1
-  [ -z "$first_pid" ] && first_pid=$p
-  [ "$p" = "$first_pid" ] || return 1
+ wr_i=0; wr_first=''; wr_stable=0
+ while [ "$wr_i" -lt 15 ]; do
+  wr_pid=$(running_pid)
+  if [ -n "$wr_pid" ]; then
+   if [ -z "$wr_first" ]; then
+    wr_first=$wr_pid
+   elif [ "$wr_pid" != "$wr_first" ]; then
+    return 1
+   fi
+   wr_stable=$((wr_stable+1))
+   [ "$wr_stable" -lt 4 ] || return 0
+  elif [ -n "$wr_first" ]; then
+   return 1
+  fi
   sleep 1
-  i=$((i+1))
+  wr_i=$((wr_i+1))
  done
+ return 1
+}
+wait_stopped() {
+ ws_pid=$1; ws_i=0
+ while [ "$ws_i" -lt 10 ]; do
+  ws_seen=0
+  [ -z "$(running_pid)" ] || ws_seen=1
+  if [ "$ws_seen" -eq 0 ] && [ -n "$ws_pid" ]; then
+   for ws_proc in $(pidof sing-box 2>/dev/null || :); do
+    [ "$ws_proc" = "$ws_pid" ] && { ws_seen=1; break; }
+   done
+  fi
+  [ "$ws_seen" -eq 1 ] || return 0
+  sleep 1
+  ws_i=$((ws_i+1))
+ done
+ return 1
+}
+service_stop_wait() {
+ sw_pid=$(running_pid)
+ "$INIT" stop >/dev/null 2>&1 || return 1
+ wait_stopped "$sw_pid"
+}
+service_restart_wait() {
+ service_stop_wait || return 1
+ "$INIT" start >/dev/null 2>&1 || return 1
+ wait_running
 }
 start_internal() {
  [ -z "$(running_pid)" ] || { ok '已经运行'; return; }
@@ -177,24 +212,22 @@ start_internal() {
  check_file "$CONFIGS/$id.json"
  conflict && fail '检测到其他代理管理器或 sing-box 进程，请先手动处理冲突及旧规则'
  sname=$(profile_label "$id")
- log_client info "启动内核：$sname"
+ log_client info "当前配置：$sname"
+ log_client info "启动内核"
  "$INIT" start >/dev/null 2>&1 || fail '启动失败'
  wait_running || fail '启动后进程未持续运行'
  printf '%s\n' "$id" > "$STATE/running"
  write_panels "$id"
- log_client info "启动成功：$sname"
+ log_client info "启动成功"
  ok '已启动'
 }
 stop_internal() {
  cancel_delay
- spid=$(running_pid); sname=''
- if [ -n "$spid" ]; then
-  sname=$(profile_label "$(running_id)")
-  log_client info "停止内核：$sname"
- fi
- "$INIT" stop >/dev/null 2>&1 || fail '停止失败'
+ spid=$(running_pid)
+ [ -z "$spid" ] || log_client info "停止内核"
+ service_stop_wait || fail '停止失败'
  rm -f "$STATE/running" "$STATE/panels"
- [ -z "$spid" ] || log_client info "已停止：$sname"
+ [ -z "$spid" ] || log_client info "已停止"
  ok '已停止'
 }
 restart_internal() {
@@ -205,12 +238,14 @@ restart_internal() {
  # A restart cannot take over an unrelated sing-box process.
  conflict && fail '检测到其他代理进程，拒绝重启'
  rname=$(profile_label "$id")
- log_client info "重启内核：$rname"
- "$INIT" restart >/dev/null 2>&1 || fail '重启失败'
+ log_client info "当前配置：$rname"
+ log_client info "重启内核"
+ service_stop_wait || fail '停止旧内核失败'
+ "$INIT" start >/dev/null 2>&1 || fail '重启失败'
  wait_running || fail '重启后进程未持续运行'
  printf '%s\n' "$id" > "$STATE/running"
  write_panels "$id"
- log_client info "重启成功：$rname"
+ log_client info "重启成功"
  ok '已重启'
 }
 record() {
@@ -297,17 +332,19 @@ replace_file() {
  mv -f "$tmp" "$old" || fail '保存失败'
  chmod 600 "$old"
  if [ "$restart" -eq 1 ] && [ "$was_running" -eq 1 ]; then
-  log_client info "重启内核：$name"
-  "$INIT" restart >/dev/null 2>&1
-  if ! wait_running; then
-   log_client error "重启失败：$name"
+  log_client info "当前配置：$name"
+  log_client info "重启内核"
+  if ! service_restart_wait; then
+   log_client error "重启失败"
    rt=$(mktemp "$CONFIGS/.rollback.XXXXXX") || fail '回滚暂存失败，请检查备份'
    cp "$backup" "$rt" && chmod 600 "$rt" && mv -f "$rt" "$old" || fail '回滚失败，请检查备份'
-   "$INIT" restart >/dev/null 2>&1 || :
-   if ! wait_running; then record '更新失败，旧服务恢复失败；备份已保留'; fail '更新失败且旧服务未恢复，请检查备份'; fi
+   log_client info "当前配置：$name"
+   log_client info "重启内核"
+   if ! service_restart_wait; then record '更新失败，旧服务恢复失败；备份已保留'; fail '更新失败且旧服务未恢复，请检查备份'; fi
+   log_client info "重启成功"
    record '更新失败，已回滚'; fail '更新后启动失败，已恢复旧配置'
   fi
-  log_client info "重启成功：$name"
+  log_client info "重启成功"
   write_panels "$id"
  fi
  save_profile "$id" "$name" "$source" "$url"
@@ -344,7 +381,7 @@ do_download() {
 }
 do_update() {
  id=$1; restart=${2:-0}; valid_id "$id" && exists "$id" || fail '配置不存在'
- [ "$(profile "$id" source)" = subscription ] || fail '此配置不是订阅型'
+ [ "$(profile "$id" source)" = subscription ] || fail '此配置不是链接类型'
  url=$(profile "$id" url); valid_url "$url" || fail '订阅 URL 无效'
  tmp=$(mktemp "$CONFIGS/.update.XXXXXX") || fail '空间不足'
  trap 'rm -f "$tmp"; rmdir "$STATE/lock" 2>/dev/null || :' EXIT HUP INT TERM
@@ -386,6 +423,10 @@ save_config() {
  if [ -n "$sv_id" ]; then
   valid_id "$sv_id" && exists "$sv_id" && [ -f "$CONFIGS/$sv_id.json" ] || fail '请先选择有效配置'
  fi
+ if [ "$sv_auto" = 1 ]; then
+  [ -n "$sv_id" ] || fail '启用定时更新前请先选择链接类型配置'
+  [ "$(profile "$sv_id" source)" = subscription ] || fail '仅链接类型配置支持定时更新'
+ fi
  sv_old_auto=$(cfg auto_update); [ -n "$sv_old_auto" ] || sv_old_auto=0
  sv_old_cron=$(cfg update_cron); [ -n "$sv_old_cron" ] || sv_old_cron='0 9,19 * * *'
  sv_old_delay=$(cfg startup_delay); valid_delay "$sv_old_delay" || sv_old_delay=10
@@ -413,10 +454,10 @@ save_config() {
  sync_cron_and_boot "$sv_auto" "$sv_cron" "$sv_boot"
  if [ "$sv_switch" -eq 1 ]; then
   sv_name=$(profile_label "$sv_id")
-  log_client info "重启内核：$sv_name"
-  "$INIT" restart >/dev/null 2>&1 || :
-  if ! wait_running; then
-   log_client error "重启失败：$sv_name"
+  log_client info "当前配置：$sv_name"
+  log_client info "重启内核"
+  if ! service_restart_wait; then
+   log_client error "重启失败"
    sv_old_name=$(profile_label "$sv_old_id")
    "$UCI" set "singbox.main.auto_update=$sv_old_auto"
    "$UCI" set "singbox.main.update_cron=$sv_old_cron"
@@ -427,13 +468,13 @@ save_config() {
    "$UCI" commit singbox
    chmod 600 /etc/config/singbox 2>/dev/null || :
    sync_cron_and_boot "$sv_old_auto" "$sv_old_cron" "$sv_old_boot"
-   log_client info "重启内核：$sv_old_name"
-   "$INIT" restart >/dev/null 2>&1 || :
-   wait_running || fail '保存失败，旧服务也未恢复'
-   log_client info "重启成功：$sv_old_name"
+   log_client info "当前配置：$sv_old_name"
+   log_client info "重启内核"
+   service_restart_wait || fail '保存失败，旧服务也未恢复'
+   log_client info "重启成功"
    fail '保存失败，已恢复旧配置'
   fi
-  log_client info "重启成功：$sv_name"
+  log_client info "重启成功"
   printf '%s\n' "$sv_id" > "$STATE/running"
   write_panels "$sv_id"
  fi
@@ -526,19 +567,19 @@ case "$ACTION" in
   "$UCI" set "singbox.main.active_config=$id"; "$UCI" commit singbox
   if [ -n "$pid" ] && [ "$id" != "$(running_id)" ]; then
    sname=$(profile_label "$id")
-   log_client info "重启内核：$sname"
-   "$INIT" restart >/dev/null 2>&1 || :
-   if ! wait_running; then
-    log_client error "重启失败：$sname"
+   log_client info "当前配置：$sname"
+   log_client info "重启内核"
+   if ! service_restart_wait; then
+    log_client error "重启失败"
     "$UCI" set "singbox.main.active_config=$old"; "$UCI" commit singbox
     old_name=$(profile_label "$old")
-    log_client info "重启内核：$old_name"
-    "$INIT" restart >/dev/null 2>&1 || :
-    wait_running || fail '切换失败，旧服务也未恢复'
-    log_client info "重启成功：$old_name"
+    log_client info "当前配置：$old_name"
+    log_client info "重启内核"
+    service_restart_wait || fail '切换失败，旧服务也未恢复'
+    log_client info "重启成功"
     fail '切换失败，已恢复原配置'
    fi
-   log_client info "重启成功：$sname"
+   log_client info "重启成功"
    printf '%s\n' "$id" > "$STATE/running"
    write_panels "$id"
   fi

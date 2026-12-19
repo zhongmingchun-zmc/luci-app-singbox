@@ -58,9 +58,9 @@ return view.extend({
   ensureStyle('singbox-responsive-style', RESPONSIVE_CSS);
   this.busy = false; this.state = data[0]; this.profiles = data[1].profiles || [];
   this.uciLoaded = Boolean(uci.get('singbox', 'main'));
-  this.saved = null; this.stateLine = E('div'); this.profileSelect = E('select', { 'class':'cbi-input-select', change: () => this.updateDraftIndicator() });
+  this.saved = null; this.autoDraftChecked = false; this.stateLine = E('div'); this.profileSelect = E('select', { 'class':'cbi-input-select', change: () => this.updateDraftIndicator() });
   this.profileSelect.style.cssText = 'width:260px;min-width:0;max-width:100%;margin:0';
-  this.auto = E('input', { type:'checkbox', style:'margin:0;display:block', change: () => this.updateDraftIndicator() });
+  this.auto = E('input', { type:'checkbox', style:'margin:0;display:block', change: () => { this.autoDraftChecked = this.auto.checked; this.updateDraftIndicator(); } });
   this.times = E('input', { 'class':'cbi-input-text singbox-cron-input', type:'text', placeholder:'0 9,19 * * *', style:'width:260px;min-width:0;max-width:100%;margin:0', input: () => this.updateDraftIndicator() });
   this.boot = E('input', { type:'checkbox', style:'margin:0;display:block', change: () => this.updateDraftIndicator() }); this.boot.checked = true;
   this.delay = E('input', { 'class':'cbi-input-text', type:'number', min:0, max:300, style:'width:140px;min-width:0;max-width:100%;margin:0', input: () => this.updateDraftIndicator() }); this.delay.value = '10';
@@ -111,7 +111,7 @@ return view.extend({
   }
   this.startButton = btn('启动', () => this.action('start')); this.startButton.style.cssText = 'margin:0;background:#2563eb;color:#fff;border-color:#2563eb';
   this.stopButton = btn('停止', () => this.action('stop')); this.stopButton.style.cssText = 'margin:0;background:#dc2626;color:#fff;border-color:#dc2626';
-  this.restartButton = btn('重启', () => this.action('restart', true)); this.restartButton.style.cssText = 'margin:0;background:#222;color:#fff;border-color:#222';
+  this.restartButton = btn('重启', () => this.action('restart')); this.restartButton.style.cssText = 'margin:0;background:#222;color:#fff;border-color:#222';
   const panelButtonStyle = 'margin:0;flex:0 0 auto;white-space:nowrap';
   const officialButton = btn('打开官方面板', () => this.openPanel('official')); officialButton.style.cssText = panelButtonStyle;
   const clashButton = btn('打开 Clash 面板', () => this.openPanel('clash')); clashButton.style.cssText = panelButtonStyle;
@@ -245,7 +245,7 @@ return view.extend({
    actions.children[2].style.cssText = 'background:#0ea5e9;color:#fff;border-color:#0ea5e9';
    actions.children[3].style.cssText = 'background:#dc2626;color:#fff;border-color:#dc2626';
    actions.children[2].disabled = p.source !== 'subscription'; actions.children[3].disabled = p.id === state.selected || p.id === state.actual;
-   return E('tr', {}, [E('td', { style:'text-align:center' }, p.name), E('td', { style:'text-align:center' }, p.source === 'subscription' ? '订阅链接' : '本地导入'),
+   return E('tr', {}, [E('td', { style:'text-align:center' }, p.name), E('td', { style:'text-align:center' }, p.source === 'subscription' ? '链接' : '本地文件'),
     E('td', { style:'text-align:center' }, p.updated || '--'), E('td', { style:'text-align:center' }, actions)]);
   }) : [E('tr', {}, E('td', { colspan:4, style:'text-align:center' }, '暂无配置'))]));
   const lastValue = String(state.last || '');
@@ -273,11 +273,25 @@ return view.extend({
    boot: state.enabled ? '1' : '0'
   };
   this.profileSelect.value = this.profiles.some(p => p.id === this.saved.active_config) ? this.saved.active_config : '';
-  this.auto.checked = this.saved.auto_update === '1';
+  const selectedProfile = this.profiles.find(p => p.id === this.saved.active_config);
+  if (!selectedProfile || selectedProfile.source !== 'subscription') this.saved.auto_update = '0';
+  this.autoDraftChecked = this.saved.auto_update === '1';
+  this.syncAutoUpdateState();
   this.times.value = this.saved.update_cron;
   this.boot.checked = this.saved.boot === '1';
   this.delay.value = this.saved.startup_delay;
   this.updateDraftIndicator();
+ },
+ selectedProfile: function() {
+  const fallback = this.saved && this.saved.active_config ? String(this.saved.active_config) : '';
+  const id = (this.profileSelect && this.profileSelect.value) || fallback;
+  return this.profiles.find(p => p.id === id) || null;
+ },
+ syncAutoUpdateState: function() {
+  const profile = this.selectedProfile();
+  const linkSelected = Boolean(profile && profile.source === 'subscription');
+  this.auto.disabled = !linkSelected;
+  this.auto.checked = linkSelected && Boolean(this.autoDraftChecked);
  },
  ensureBusyOverlay: function() {
   if (this.busyOverlay && this.busyOverlay.isConnected) return;
@@ -380,7 +394,7 @@ return view.extend({
    ui.showModal('编辑配置', [frame([nameField, ...(detail.source === 'subscription' ? [urlField] : []), footer([close, save])])]);
    return;
   }
-  const source = E('select', { 'class':'cbi-input-select', style:inputStyle }, [E('option', { value:'subscription' }, '订阅链接'), E('option', { value:'local' }, '本地导入')]);
+  const source = E('select', { 'class':'cbi-input-select', style:inputStyle }, [E('option', { value:'subscription' }, '链接'), E('option', { value:'local' }, '本地文件')]);
   const file = E('input', { type:'file', accept:'.json,application/json', style:inputStyle });
   const fileField = modalField('本地 .json', file);
   const sync = () => { urlField.style.display = source.value === 'subscription' ? '' : 'none'; fileField.style.display = source.value === 'local' ? '' : 'none'; };
@@ -414,9 +428,12 @@ return view.extend({
  },
  readDraft: function() {
   const saved = this.saved || {};
+  const selectedId = this.profileSelect.value || String(saved.active_config || '');
+  const profile = this.profiles.find(p => p.id === selectedId);
+  const linkSelected = Boolean(profile && profile.source === 'subscription');
   return {
-   active_config: this.profileSelect.value || String(saved.active_config || ''),
-   auto_update: this.auto.checked ? '1' : '0',
+   active_config: selectedId,
+   auto_update: linkSelected && this.auto.checked ? '1' : '0',
    update_cron: this.times.value.trim(),
    startup_delay: String(this.delay.value).trim(),
    boot: this.boot.checked ? '1' : '0'
@@ -438,6 +455,7 @@ return view.extend({
   return value || '（空）';
  },
  updateDraftIndicator: function() {
+  this.syncAutoUpdateState();
   const changed = this.changedDraftFields();
   if (!changed.length) { ui.hideIndicator('singbox-changes'); return; }
   ui.showIndicator('singbox-changes', _('Unsaved Changes') + ': ' + changed.length, () => this.showDraftChanges());
@@ -445,7 +463,8 @@ return view.extend({
  resetDraft: function() {
   if (!this.saved) return;
   this.profileSelect.value = this.saved.active_config || '';
-  this.auto.checked = this.saved.auto_update === '1';
+  this.autoDraftChecked = this.saved.auto_update === '1';
+  this.syncAutoUpdateState();
   this.times.value = this.saved.update_cron;
   this.boot.checked = this.saved.boot === '1';
   this.delay.value = this.saved.startup_delay;
@@ -479,7 +498,7 @@ return view.extend({
   try {
    const result = await methods.save(draft.active_config, draft.auto_update, draft.update_cron, draft.startup_delay, this.state.panel_url || '', draft.boot);
    if (!result || !result.ok) throw rpcError(result, '保存失败');
-   this.saved = draft; this.updateDraftIndicator();
+   this.saved = draft; this.autoDraftChecked = draft.auto_update === '1'; this.updateDraftIndicator();
    uci.unload('singbox'); uci.load('singbox').catch(() => {});
    const values = await Promise.all([methods.status(), methods.profiles()]);
    this.refresh(values[0], values[1]);

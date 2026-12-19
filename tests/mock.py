@@ -5,6 +5,7 @@ import os
 import pathlib
 import re
 import shutil
+import subprocess
 import sys
 
 name = pathlib.Path(sys.argv[0]).name
@@ -86,14 +87,18 @@ elif name == 'init':
     if action == 'enabled':
         sys.exit(0 if (root / 'enabled').exists() else 1)
     if action in ('start', 'restart'):
-        if action == 'restart':
-            count = root / 'restart-count'
-            count.write_text(str(int(count.read_text()) + 1 if count.exists() else 1))
-        if (root / 'fail-next-restart').exists() and action == 'restart':
+        count = root / 'restart-count'
+        count.write_text(str(int(count.read_text()) + 1 if count.exists() else 1))
+        if (root / 'fail-next-restart').exists():
             (root / 'fail-next-restart').unlink()
             (root / 'pid').unlink(missing_ok=True)
             sys.exit(1)
-        (root / 'pid').write_text('4242')
+        if (root / 'delay-next-start').exists():
+            (root / 'delay-next-start').unlink()
+            code = 'import pathlib,time; time.sleep(1); pathlib.Path(%r).write_text("4242")' % str(root / 'pid')
+            subprocess.Popen([sys.executable, '-c', code], start_new_session=True)
+        else:
+            (root / 'pid').write_text('4242')
     elif action == 'stop':
         (root / 'pid').unlink(missing_ok=True)
     elif action == 'enable':

@@ -48,10 +48,15 @@ vm.runInNewContext('(function(){\n' + source + '\n})()', context);
 const instance = Object.create(exported);
 instance.busy = false;
 instance.saved = { active_config: 'a', auto_update: '0', update_cron: '0 9,19 * * *', startup_delay: '10', boot: '1' };
-instance.profiles = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }];
+instance.profiles = [
+  { id: 'a', name: 'A', source: 'subscription' },
+  { id: 'b', name: 'B', source: 'subscription' },
+  { id: 'c', name: 'C', source: 'local' }
+];
 instance.state = { state: 'running', actual: 'a', panel_url: 'http://panel/' };
 instance.profileSelect = { value: 'b' };
 instance.auto = { checked: true };
+instance.autoDraftChecked = true;
 instance.times = { value: '*/5 * * * *' };
 instance.boot = { checked: false };
 instance.delay = { value: '25' };
@@ -78,6 +83,13 @@ Promise.resolve(invalidResult).then(result => {
   if (JSON.stringify(saveArgs) !== JSON.stringify(expected)) throw new Error('unexpected save args: ' + JSON.stringify(saveArgs));
   if (hiddenIndicator !== 'singbox-changes') throw new Error('indicator was not cleared');
   if (instance.saved.active_config !== 'b' || instance.saved.boot !== '0') throw new Error('saved baseline was not updated');
+  instance.profileSelect.value = 'c';
+  instance.updateDraftIndicator();
+  if (!instance.auto.disabled || instance.auto.checked) throw new Error('local profile must disable auto update');
+  if (instance.readDraft().auto_update !== '0') throw new Error('local profile must save auto_update=0');
+  instance.profileSelect.value = 'b';
+  instance.updateDraftIndicator();
+  if (instance.auto.disabled || !instance.auto.checked) throw new Error('link profile must allow auto update');
   console.log('UI draft tests passed');
 }).catch(err => {
   console.error(err);

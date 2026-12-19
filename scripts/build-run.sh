@@ -18,7 +18,7 @@ tar -tzf "$core_tar" | grep -qx 'sing-box-1.14.10-linux-arm64-musl/sing-box' || 
 make -C "$sdk" defconfig
 make -C "$sdk" package/luci-app-singbox/clean
 make -C "$sdk" package/luci-app-singbox/compile V=s
-apk_file=$(find "$sdk/bin/packages" -type f -name 'luci-app-singbox-0.1.0-r17.apk' -print -quit)
+apk_file=$(find "$sdk/bin/packages" -type f -name 'luci-app-singbox-0.1.0-r19.apk' -print -quit)
 [ -n "$apk_file" ] || { echo 'SDK did not produce the LuCI APK' >&2; exit 1; }
 find "$repo/dist/payload" -maxdepth 1 -type f \( -name 'luci-app-singbox*.apk' -o -name 'sing-box_*_openwrt_*.apk' -o -name 'sing-box-*-linux-arm64-musl.tar.gz' \) -delete
 cp "$apk_file" "$repo/dist/payload/"
