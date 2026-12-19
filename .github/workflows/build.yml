@@ -3,6 +3,8 @@ on:
   workflow_dispatch:
   push:
   pull_request:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -27,11 +29,15 @@ jobs:
         run: SDK_DIR="$PWD/sdk" ./scripts/build-run.sh
       - name: Check archive and payload
         run: |
-          sh dist/luci-app-singbox-v0.1.0-arm64.run --check
-          test -s dist/payload/luci-app-singbox-0.1.0-r15.apk
+          run_file=$(find dist -maxdepth 1 -type f -name 'luci-app-singbox-v*-arm64.run' -print -quit)
+          apk_file=$(find dist/payload -maxdepth 1 -type f -name 'luci-app-singbox-*.apk' -print -quit)
+          test -n "$run_file"
+          test -n "$apk_file"
+          sh "$run_file" --check
+          test -s "$apk_file"
           test -s dist/payload/sing-box_1.14.10_openwrt_aarch64_generic.apk
           echo '39d1cfac5cea20e6d7fb33117c3be831a9f714a14881abb1c032e15c54cb1f54  dist/payload/sing-box_1.14.10_openwrt_aarch64_generic.apk' | sha256sum -c -
-          sdk/staging_dir/host/bin/apk adbdump dist/payload/luci-app-singbox-0.1.0-r15.apk > package-metadata.txt
+          sdk/staging_dir/host/bin/apk adbdump "$apk_file" > package-metadata.txt
           grep -q 'arch: noarch' package-metadata.txt
           grep -q 'pre-upgrade:' package-metadata.txt
           grep -q 'pre-deinstall:' package-metadata.txt
@@ -39,10 +45,25 @@ jobs:
           grep -q 'name: sing-box' core-metadata.txt
           grep -q 'version: 1.14.10-r0' core-metadata.txt
           grep -q 'arch: aarch64_generic' core-metadata.txt
-          (cd dist && sha256sum -c luci-app-singbox-v0.1.0-arm64.run.sha256)
+          (cd dist && sha256sum -c "$(basename "$run_file").sha256")
       - uses: actions/upload-artifact@v4
         with:
           name: luci-app-singbox-v0.1.0-arm64
           path: |
             dist/luci-app-singbox-v0.1.0-arm64.run
             dist/luci-app-singbox-v0.1.0-arm64.run.sha256
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          run_file=$(find dist -maxdepth 1 -type f -name 'luci-app-singbox-v*-arm64.run' -print -quit)
+          sha_file="${run_file}.sha256"
+          test -n "$run_file" && test -s "$sha_file"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$run_file" "$sha_file" --clobber
+          else
+            gh release create "$tag" "$run_file" "$sha_file" --title "$tag" --generate-notes --verify-tag
+          fi

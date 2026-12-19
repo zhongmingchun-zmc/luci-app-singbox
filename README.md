@@ -26,6 +26,13 @@ SDK_DIR=/path/to/openwrt-sdk-25.12.6-rockchip-armv8 ./scripts/build-run.sh
 
 构建脚本默认下载并校验官方核心 APK；也可用 `CORE_APK=/path/to/sing-box_1.14.10_openwrt_aarch64_generic.apk` 指定已下载的相同文件。生成 `dist/luci-app-singbox-v0.1.0-arm64.run`、同名 `.sha256`，以及 `dist/payload/` 下的两个 APK。GitHub Actions 执行相同构建与 `.run --check`。目标 iStoreOS 25.12.6 使用 apk，因此不生成 IPK。
 
+推送 `v*` 标签会自动构建、校验并创建 GitHub Release，同时上传 `.run` 和 `.sha256`：
+
+```sh
+git tag v0.1.0-r15
+git push origin v0.1.0-r15
+```
+
 ## 安装与使用
 
 先对照发布的 `.sha256` 校验 `.run`。在 iStore 软件商店 → 手动安装上传 `.run`，或通过 SSH 执行：
