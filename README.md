@@ -26,7 +26,7 @@
 | 系统 | OpenWrt 25.12.x / iStoreOS 25.12.x |
 | 架构 | AArch64 / arm64（`aarch64_generic`、`aarch64_cortex-a53/a72/a76` 等） |
 | 包管理器 | `apk` |
-| 内核 | 官方 sing-box 1.14.10 Linux arm64 musl 静态内核 |
+| 内核 | 官方 sing-box 1.14.10 |
 | 运行依赖 | `ca-bundle`、`firewall4`、`kmod-inet-diag`、`kmod-nft-queue`、`kmod-tun` |
 | 配置格式 | 完整、可独立运行的 sing-box JSON |
 
