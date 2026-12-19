@@ -1,6 +1,6 @@
 # SingBox for OpenWrt
 
-适用于 OpenWrt 25.12.x AArch64 设备的 **sing-box LuCI 管理插件**，统一管理 sing-box 内核、订阅配置、定时更新与运行日志。
+适用于 OpenWrt 25.12.x ARMx64 设备的 **sing-box LuCI 管理插件**，统一管理 sing-box 内核、订阅配置、定时更新与运行日志。
 
 > **面向进阶玩家**：需要熟悉 sing-box JSON、订阅、TUN、DNS 与路由配置。**不适合新手小白。**
 
