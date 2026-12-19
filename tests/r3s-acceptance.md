@@ -22,4 +22,6 @@
 
 2026-12-19：修复多字段修改后保存被刷新覆盖的问题，改为一次性原子保存启动配置、定时更新、Cron、开机自启和启动延迟；接入 LuCI 右上角未保存配置数量指示器。新 `.run` SHA-256 为 `edc4e432b3f451b28b3c4b4c3310654cad0f83cb800ed499011572a2ebe98c22`；右上角计数、多项保存及真机重启行为仍待 R3S 验收。
 
+2026-12-19：放宽为 OpenWrt 25.12.x AArch64 通用安装包，移除 NanoPi R3S、iStoreOS 修订号与 `aarch64_generic` 包架构锁定；核心改为官方 sing-box 1.14.10 Linux arm64 musl 静态内核，安装器自动检查并安装 TUN 运行依赖。新 `.run` SHA-256 为 `9169e07a51eaa6f2d8d4b64ee2553a42bd0f6e48ae26f74871de7b28ebb1dce4`；非 R3S 的 OpenWrt 25.12.x AArch64 设备仍待真机验收。
+
 不得将部分通过视为完整验收通过。

@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-singbox
 PKG_VERSION:=0.1.0
-PKG_RELEASE:=15
+PKG_RELEASE:=16
 PKG_LICENSE:=MIT
 
 include $(INCLUDE_DIR)/package.mk
@@ -11,7 +11,7 @@ define Package/luci-app-singbox
   SECTION:=luci
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
-  TITLE:=SingBox configuration manager for iStoreOS
+  TITLE:=SingBox configuration manager for OpenWrt
   DEPENDS:=+luci-base +rpcd +jsonfilter +curl +ca-bundle
   PKGARCH:=all
 endef

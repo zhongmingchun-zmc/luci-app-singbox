@@ -2,22 +2,26 @@
 set -eu
 fail() { printf 'SingBox: %s\n' "$1" >&2; exit 1; }
 [ "$(id -u)" -eq 0 ] || fail '请以 root 安装'
-[ "$(uname -m)" = aarch64 ] || fail '仅支持 R3S ARM64'
-[ -r /etc/openwrt_release ] || fail '无法识别固件'
+[ "$(uname -m)" = aarch64 ] || fail '仅支持 AArch64 (arm64) 设备'
+[ -r /etc/openwrt_release ] || fail '无法识别 OpenWrt 固件'
 . /etc/openwrt_release
-[ "${DISTRIB_ID:-}" = iStoreOS ] && [ "${DISTRIB_RELEASE:-}" = 25.12.6 ] && [ "${DISTRIB_REVISION:-}" = 2026112721 ] &&
- [ "${DISTRIB_TARGET:-}" = rockchip/armv8 ] && [ "${DISTRIB_ARCH:-}" = aarch64_generic ] || fail '固件版本或包架构不匹配'
+case "${DISTRIB_RELEASE:-}" in 25.12.*) :;; *) fail '仅支持 OpenWrt 25.12.x';; esac
+case "${DISTRIB_ARCH:-}" in aarch64|aarch64_*) :;; *) fail '仅支持 AArch64 包架构';; esac
 command -v ubus >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1 || fail '固件缺少 ubus 或 jsonfilter'
-board=$(ubus -S call system board 2>/dev/null | jsonfilter -e '@.board_name' 2>/dev/null) || fail '无法读取设备型号'
-[ "$board" = 'friendlyarm,nanopi-r3s-lts' ] || fail '仅支持已确认的 NanoPi R3S LTS'
 command -v apk >/dev/null 2>&1 || fail '未找到 apk 包管理器'
-[ -f ./luci-app-singbox-0.1.0-r15.apk ] && [ -f ./sing-box_1.14.10_openwrt_aarch64_generic.apk ] || fail '安装包文件缺失'
-echo '39d1cfac5cea20e6d7fb33117c3be831a9f714a14881abb1c032e15c54cb1f54  ./sing-box_1.14.10_openwrt_aarch64_generic.apk' | sha256sum -c - >/dev/null || fail '核心 APK 完整性校验失败'
+command -v tar >/dev/null 2>&1 || fail '固件缺少 tar'
+[ -f ./luci-app-singbox-0.1.0-r16.apk ] && [ -f ./sing-box-1.14.10-linux-arm64-musl.tar.gz ] || fail '安装包文件缺失'
+echo 'a7d6e6d3a77e572735994a3dda96a48f60b454463d2b03a6fa65bf783e3726a1  ./sing-box-1.14.10-linux-arm64-musl.tar.gz' | sha256sum -c - >/dev/null || fail '内核压缩包完整性校验失败'
 available=$(df -k /overlay 2>/dev/null | awk 'NR==2 {print $4}')
 case "$available" in ''|*[!0-9]*) fail '无法确认可用空间';; esac
 [ "$available" -ge 122880 ] || fail '可用空间不足 120 MiB'
-if [ -e /usr/bin/sing-box ] && ! apk info -e sing-box >/dev/null 2>&1; then
- fail '发现其他来源的 sing-box 核心；请先手动处理文件归属冲突'
+if [ -e /usr/bin/sing-box ]; then
+ if [ ! -x /usr/bin/sing-box ] || ! /usr/bin/sing-box version 2>/dev/null | grep -q '1.14.10'; then
+  if apk info -e sing-box >/dev/null 2>&1; then
+   fail '已安装其他版本的 sing-box 包；请先升级或移除后再安装'
+  fi
+  fail '发现其他来源的 sing-box 核心；请先手动处理文件归属冲突'
+ fi
 fi
 legacy=0
 if apk info -e luci-app-singbox-lite >/dev/null 2>&1 || [ -f /etc/config/singbox-lite ] || [ -d /etc/singbox-lite ]; then
@@ -40,11 +44,28 @@ if apk info -e luci-app-singbox-lite >/dev/null 2>&1 || [ -f /etc/config/singbox
  fi
 fi
 set --
-if ! apk info -v sing-box 2>/dev/null | grep -qx 'sing-box-1.14.10-r0'; then
- set -- "$@" ./sing-box_1.14.10_openwrt_aarch64_generic.apk
+for pkg in ca-bundle firewall4 kmod-inet-diag kmod-nft-queue kmod-tun; do
+ apk info -e "$pkg" >/dev/null 2>&1 || set -- "$@" "$pkg"
+done
+if [ "$#" -gt 0 ]; then
+ apk add "$@" || fail '缺少 sing-box 运行依赖；请确认软件源提供 firewall4、kmod-inet-diag、kmod-nft-queue 和 kmod-tun'
 fi
-if ! apk info -v luci-app-singbox 2>/dev/null | grep -qx 'luci-app-singbox-0.1.0-r15'; then
- set -- "$@" ./luci-app-singbox-0.1.0-r15.apk
+if [ ! -x /usr/bin/sing-box ]; then
+ core_tmp=$(mktemp /usr/bin/.sing-box.XXXXXX) || fail '无法写入 sing-box 内核'
+ license_tmp=${core_tmp}.license
+ trap 'rm -f "$core_tmp" "$license_tmp"' EXIT HUP INT TERM
+ tar -xzOf ./sing-box-1.14.10-linux-arm64-musl.tar.gz sing-box-1.14.10-linux-arm64-musl/sing-box > "$core_tmp" || fail 'sing-box 内核解压失败'
+ chmod 755 "$core_tmp" || fail 'sing-box 内核权限设置失败'
+ mkdir -p /usr/share/licenses/sing-box || fail '无法创建许可目录'
+ tar -xzOf ./sing-box-1.14.10-linux-arm64-musl.tar.gz sing-box-1.14.10-linux-arm64-musl/LICENSE > "$license_tmp" || fail 'sing-box 许可文件解压失败'
+ chmod 644 "$license_tmp" || fail 'sing-box 许可文件权限设置失败'
+ mv -f "$core_tmp" /usr/bin/sing-box || fail 'sing-box 内核安装失败'
+ mv -f "$license_tmp" /usr/share/licenses/sing-box/LICENSE || fail 'sing-box 许可文件安装失败'
+ trap - EXIT HUP INT TERM
+fi
+set --
+if ! apk info -v luci-app-singbox 2>/dev/null | grep -qx 'luci-app-singbox-0.1.0-r16'; then
+ set -- "$@" ./luci-app-singbox-0.1.0-r16.apk
 fi
 if [ "$#" -gt 0 ]; then
  apk add --allow-untrusted "$@" || fail 'apk 安装失败；旧设置备份保留在 /etc/singbox/migration-uci'

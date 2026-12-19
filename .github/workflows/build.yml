@@ -1,4 +1,4 @@
-name: Build R3S installer
+name: Build OpenWrt AArch64 installer
 on:
   workflow_dispatch:
   push:
@@ -35,16 +35,13 @@ jobs:
           test -n "$apk_file"
           sh "$run_file" --check
           test -s "$apk_file"
-          test -s dist/payload/sing-box_1.14.10_openwrt_aarch64_generic.apk
-          echo '39d1cfac5cea20e6d7fb33117c3be831a9f714a14881abb1c032e15c54cb1f54  dist/payload/sing-box_1.14.10_openwrt_aarch64_generic.apk' | sha256sum -c -
+          test -s dist/payload/sing-box-1.14.10-linux-arm64-musl.tar.gz
+          echo 'a7d6e6d3a77e572735994a3dda96a48f60b454463d2b03a6fa65bf783e3726a1  dist/payload/sing-box-1.14.10-linux-arm64-musl.tar.gz' | sha256sum -c -
+          tar -tzf dist/payload/sing-box-1.14.10-linux-arm64-musl.tar.gz | grep -qx 'sing-box-1.14.10-linux-arm64-musl/sing-box'
           sdk/staging_dir/host/bin/apk adbdump "$apk_file" > package-metadata.txt
           grep -q 'arch: noarch' package-metadata.txt
           grep -q 'pre-upgrade:' package-metadata.txt
           grep -q 'pre-deinstall:' package-metadata.txt
-          sdk/staging_dir/host/bin/apk adbdump dist/payload/sing-box_1.14.10_openwrt_aarch64_generic.apk > core-metadata.txt
-          grep -q 'name: sing-box' core-metadata.txt
-          grep -q 'version: 1.14.10-r0' core-metadata.txt
-          grep -q 'arch: aarch64_generic' core-metadata.txt
           (cd dist && sha256sum -c "$(basename "$run_file").sha256")
       - uses: actions/upload-artifact@v4
         with:
