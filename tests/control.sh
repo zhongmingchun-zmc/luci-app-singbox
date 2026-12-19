@@ -6,7 +6,7 @@ trap 'rm -rf "$root"' EXIT HUP INT TERM
 mkdir -p "$root/bin" "$root/data/configs" "$root/data/backups" "$root/state"
 for cmd in uci jsonfilter ubus sing-box init curl pidof; do ln -s "$repo/tests/mock.py" "$root/bin/$cmd"; done
 cat > "$root/uci.json" <<'JSON'
-{"main.active_config":"","main.auto_update":"0","main.update_cron":"0 9,19 * * *","main.startup_delay":"10","main.panel_url":""}
+{"main.active_config":"","main.auto_update":"0","main.update_cron":"0 9,19 * * *","main.startup_delay":"10","main.panel_url":"","main.boot":"1"}
 JSON
 export MOCK_ROOT="$root" SB_BASE="$root/data" SB_STATE="$root/state" SB_UCI="$root/bin/uci" SB_CORE="$root/bin/sing-box" SB_INIT="$root/bin/init" SB_CRON="$root/crontab"
 PATH="$root/bin:$PATH"; export PATH
@@ -83,6 +83,10 @@ JSON
 "$ctl" status | python3 -c 'import json,sys; p=json.load(sys.stdin)["panels"]; assert p["official_enabled"] and p["official_port"] == "9095" and p["official_secret"] == "official-secret" and p["clash_enabled"] and p["clash_controller"] == "0.0.0.0:9090" and p["clash_secret"] == "clash-secret"'
 "$ctl" stop >/dev/null
 "$ctl" status | python3 -c 'import json,sys; assert json.load(sys.stdin)["panels"] == {}'
+"$ctl" save panels 1 '*/5 * * * *' 25 'http://192.168.1.1:9999/ui/' 0 | grep -q '"ok":true'
+python3 -c 'import json; d=json.load(open("'$root'/uci.json")); assert d["main.active_config"] == "panels" and d["main.auto_update"] == "1" and d["main.update_cron"] == "*/5 * * * *" and d["main.startup_delay"] == "25" and d["main.panel_url"] == "http://192.168.1.1:9999/ui/" and d["main.boot"] == "0"'
+[ ! -f "$root/enabled" ]
+grep -q '^\*/5 \* \* \* \* /usr/libexec/singbox/update.sh' "$root/crontab"
 "$ctl" log-clear client >/dev/null
 "$ctl" start >/dev/null
 "$ctl" restart >/dev/null
@@ -135,6 +139,17 @@ cp "$root/data/configs/home.json" "$root/edited-before.json"
 cmp "$root/edited-before.json" "$root/data/configs/home.json"
 "$ctl" view home | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["name"] == "仅修改元数据" and d["url"] == "http://example.invalid/changed" and d["content"] == "{\"edited\":true}\n"'
 if "$ctl" edit home Second http://example.invalid/changed > "$root/result"; then echo 'duplicate edit name accepted' >&2; exit 1; fi
+"$ctl" start >/dev/null
+: > "$root/fail-next-restart"
+if "$ctl" save home 0 '0 5 * * *' 20 '' 1 > "$root/result"; then echo 'failed atomic save succeeded' >&2; exit 1; fi
+python3 -c 'import json; d=json.load(open("'$root'/uci.json")); assert d["main.active_config"] == "panels" and d["main.auto_update"] == "1" and d["main.update_cron"] == "*/5 * * * *" and d["main.startup_delay"] == "25" and d["main.panel_url"] == "http://192.168.1.1:9999/ui/" and d["main.boot"] == "0"'
+[ ! -f "$root/enabled" ]
+"$ctl" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["state"] == "running" and d["actual"] == "panels"'
+"$ctl" save home 0 '0 5 * * *' 20 '' 1 | grep -q '"ok":true'
+python3 -c 'import json; d=json.load(open("'$root'/uci.json")); assert d["main.active_config"] == "home" and d["main.auto_update"] == "0" and d["main.update_cron"] == "0 5 * * *" and d["main.startup_delay"] == "20" and d["main.panel_url"] == "" and d["main.boot"] == "1"'
+[ -f "$root/enabled" ]
+"$ctl" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["state"] == "running" and d["actual"] == "home"'
+"$ctl" stop >/dev/null
 python3 -c 'from pathlib import Path; p=Path("'$root'/state/client.log"); p.write_text("\n".join(map(str,range(520)))+"\n")'
 "$ctl" trim-logs
 [ "$(wc -l < "$root/state/client.log")" -eq 500 ]

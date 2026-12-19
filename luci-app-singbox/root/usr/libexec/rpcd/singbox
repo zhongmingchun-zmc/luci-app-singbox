@@ -7,7 +7,7 @@ UPLOADS=/var/run/singbox/uploads
 MAX=10485760
 if [ "${1:-}" = list ]; then
  cat <<'JSON'
-{"status":{},"profiles":{},"view":{"id":""},"edit":{"id":"","name":"","url":""},"logs":{},"log_write":{"level":"","message":""},"log_clear":{"kind":""},"download":{"id":"","name":"","url":"","replace":0},"update":{"id":""},"select":{"id":"","apply":0},"start":{},"stop":{},"restart":{},"delete":{"id":""},"settings":{"auto":0,"times":"","delay":0,"panel":"","boot":0},"upload_begin":{},"upload_chunk":{"token":"","data":""},"upload_finish":{"token":"","id":"","name":"","replace":0,"source":"","url":""},"upload_abort":{"token":""}}
+{"status":{},"profiles":{},"view":{"id":""},"edit":{"id":"","name":"","url":""},"logs":{},"log_write":{"level":"","message":""},"log_clear":{"kind":""},"download":{"id":"","name":"","url":"","replace":0},"update":{"id":""},"select":{"id":"","apply":0},"start":{},"stop":{},"restart":{},"delete":{"id":""},"settings":{"auto":0,"times":"","delay":0,"panel":"","boot":0},"save":{"id":"","auto":0,"times":"","delay":0,"panel":"","boot":0},"upload_begin":{},"upload_chunk":{"token":"","data":""},"upload_finish":{"token":"","id":"","name":"","replace":0,"source":"","url":""},"upload_abort":{"token":""}}
 JSON
  exit 0
 fi
@@ -40,6 +40,7 @@ case "${2:-}" in
  start|stop|restart) "$CTL" "$2" || :;;
  delete) "$CTL" delete "$(arg id)" || :;;
  settings) "$CTL" apply-settings "$(arg auto)" "$(arg times)" "$(arg delay)" "$(arg panel)" "$(arg boot)" || :;;
+ save) "$CTL" save "$(arg id)" "$(arg auto)" "$(arg times)" "$(arg delay)" "$(arg panel)" "$(arg boot)" || :;;
  upload_begin)
   mkdir -p "$UPLOADS"; chmod 700 /var/run/singbox "$UPLOADS"
   token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')

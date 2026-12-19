@@ -345,6 +345,17 @@ do_update() {
  stage_download "$(profile "$id" name)" "$url" "$tmp"
  replace_file "$id" "$tmp" "$(profile "$id" name)" subscription "$url"
 }
+sync_cron_and_boot() {
+ sc_auto=$1; sc_cron=$2; sc_boot=$3
+ sc_tmp=$(mktemp "${CRON}.XXXXXX") || fail '无法更新 cron'
+ [ ! -f "$CRON" ] || sed '/# singbox-managed$/d; /# singbox-log-managed$/d' "$CRON" > "$sc_tmp"
+ [ "$sc_auto" = 0 ] || printf '%s /usr/libexec/singbox/update.sh scheduled # singbox-managed\n' "$sc_cron" >> "$sc_tmp"
+ printf '* * * * * /usr/libexec/singbox/control.sh trim-logs >/dev/null 2>&1 # singbox-log-managed\n' >> "$sc_tmp"
+ chmod 600 "$sc_tmp"; mv -f "$sc_tmp" "$CRON" || fail '无法更新 cron'
+ /etc/init.d/cron reload >/dev/null 2>&1 || :
+ if [ "$sc_boot" = 1 ]; then "$INIT" enable >/dev/null 2>&1 || fail '启用开机启动失败'
+ else "$INIT" disable >/dev/null 2>&1 || fail '关闭开机启动失败'; cancel_delay; fi
+}
 apply_settings() {
  auto=$1; times=$2; delay=$3; panel=$4; boot=$5
  valid_bool "$auto" && valid_bool "$boot" && valid_delay "$delay" && valid_panel "$panel" || fail '设置参数无效'
@@ -354,17 +365,73 @@ apply_settings() {
  "$UCI" -q delete singbox.main.update_times || :
  "$UCI" set "singbox.main.startup_delay=$delay"
  "$UCI" set "singbox.main.panel_url=$panel"
+ "$UCI" set "singbox.main.boot=$boot"
  "$UCI" commit singbox
  chmod 600 /etc/config/singbox 2>/dev/null || :
- cron_tmp=$(mktemp "${CRON}.XXXXXX") || fail '无法更新 cron'
- [ ! -f "$CRON" ] || sed '/# singbox-managed$/d; /# singbox-log-managed$/d' "$CRON" > "$cron_tmp"
- [ "$auto" = 0 ] || printf '%s /usr/libexec/singbox/update.sh scheduled # singbox-managed\n' "$normalized" >> "$cron_tmp"
- printf '* * * * * /usr/libexec/singbox/control.sh trim-logs >/dev/null 2>&1 # singbox-log-managed\n' >> "$cron_tmp"
- chmod 600 "$cron_tmp"; mv -f "$cron_tmp" "$CRON" || fail '无法更新 cron'
- /etc/init.d/cron reload >/dev/null 2>&1 || :
- if [ "$boot" = 1 ]; then "$INIT" enable >/dev/null 2>&1 || fail '启用开机启动失败'
- else "$INIT" disable >/dev/null 2>&1 || fail '关闭开机启动失败'; cancel_delay; fi
+ sync_cron_and_boot "$auto" "$normalized" "$boot"
  ok '设置已保存'
+}
+save_config() {
+ sv_id=${1:-}; sv_auto=${2:-}; sv_times=${3:-}; sv_delay=${4:-}; sv_panel=${5:-}; sv_boot=${6:-}
+ valid_bool "$sv_auto" && valid_bool "$sv_boot" && valid_delay "$sv_delay" && valid_panel "$sv_panel" || fail '设置参数无效'
+ sv_cron=$(normalize_cron "$sv_times") || fail 'Cron 表达式必须是有效的五段式'
+ sv_old_id=$(cfg active_config)
+ [ -n "$sv_id" ] || sv_id=$sv_old_id
+ if [ -n "$sv_id" ]; then
+  valid_id "$sv_id" && exists "$sv_id" && [ -f "$CONFIGS/$sv_id.json" ] || fail '请先选择有效配置'
+ fi
+ sv_old_auto=$(cfg auto_update); [ -n "$sv_old_auto" ] || sv_old_auto=0
+ sv_old_cron=$(cfg update_cron); [ -n "$sv_old_cron" ] || sv_old_cron='0 9,19 * * *'
+ sv_old_delay=$(cfg startup_delay); valid_delay "$sv_old_delay" || sv_old_delay=10
+ sv_old_panel=$(cfg panel_url)
+ sv_old_boot=$(cfg boot)
+ if ! valid_bool "$sv_old_boot"; then
+  sv_old_boot=0
+  "$INIT" enabled >/dev/null 2>&1 && sv_old_boot=1
+ fi
+ sv_pid=$(running_pid); sv_running=$(running_id); sv_switch=0
+ if [ -n "$sv_pid" ] && [ "$sv_id" != "$sv_running" ]; then
+  check_file "$CONFIGS/$sv_id.json"
+  conflict && fail '检测到其他代理进程，拒绝重启'
+  sv_switch=1
+ fi
+ [ -z "$sv_id" ] || "$UCI" set "singbox.main.active_config=$sv_id"
+ "$UCI" set "singbox.main.auto_update=$sv_auto"
+ "$UCI" set "singbox.main.update_cron=$sv_cron"
+ "$UCI" -q delete singbox.main.update_times || :
+ "$UCI" set "singbox.main.startup_delay=$sv_delay"
+ "$UCI" set "singbox.main.panel_url=$sv_panel"
+ "$UCI" set "singbox.main.boot=$sv_boot"
+ "$UCI" commit singbox
+ chmod 600 /etc/config/singbox 2>/dev/null || :
+ sync_cron_and_boot "$sv_auto" "$sv_cron" "$sv_boot"
+ if [ "$sv_switch" -eq 1 ]; then
+  sv_name=$(profile_label "$sv_id")
+  log_client info "重启内核：$sv_name"
+  "$INIT" restart >/dev/null 2>&1 || :
+  if ! wait_running; then
+   log_client error "重启失败：$sv_name"
+   sv_old_name=$(profile_label "$sv_old_id")
+   "$UCI" set "singbox.main.auto_update=$sv_old_auto"
+   "$UCI" set "singbox.main.update_cron=$sv_old_cron"
+   "$UCI" set "singbox.main.startup_delay=$sv_old_delay"
+   "$UCI" set "singbox.main.panel_url=$sv_old_panel"
+   "$UCI" set "singbox.main.boot=$sv_old_boot"
+   "$UCI" set "singbox.main.active_config=$sv_old_id"
+   "$UCI" commit singbox
+   chmod 600 /etc/config/singbox 2>/dev/null || :
+   sync_cron_and_boot "$sv_old_auto" "$sv_old_cron" "$sv_old_boot"
+   log_client info "重启内核：$sv_old_name"
+   "$INIT" restart >/dev/null 2>&1 || :
+   wait_running || fail '保存失败，旧服务也未恢复'
+   log_client info "重启成功：$sv_old_name"
+   fail '保存失败，已恢复旧配置'
+  fi
+  log_client info "重启成功：$sv_name"
+  printf '%s\n' "$sv_id" > "$STATE/running"
+  write_panels "$sv_id"
+ fi
+ ok '配置已保存'
 }
 trim_log() {
  file=$1
@@ -482,6 +549,7 @@ case "$ACTION" in
   "$UCI" -q delete "singbox.$id"; "$UCI" commit singbox
   log_client info "配置已删除：$dname"; ok '已删除';;
  apply-settings) lock; apply_settings "${1:-}" "${2:-}" "${3:-}" "${4:-}" "${5:-}";;
+ save) lock; save_config "${1:-}" "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}";;
  boot-schedule)
   lock; "$INIT" enabled >/dev/null 2>&1 || exit 0
   delay=$(cfg startup_delay); valid_delay "$delay" || delay=10
