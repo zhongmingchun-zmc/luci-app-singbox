@@ -24,4 +24,6 @@
 
 2026-12-19：放宽为 OpenWrt 25.12.x AArch64 通用安装包，移除 NanoPi R3S、iStoreOS 修订号与 `aarch64_generic` 包架构锁定；核心改为官方 sing-box 1.14.10 Linux arm64 musl 静态内核，安装器自动检查并安装 TUN 运行依赖。新 `.run` SHA-256 为 `9169e07a51eaa6f2d8d4b64ee2553a42bd0f6e48ae26f74871de7b28ebb1dce4`；非 R3S 的 OpenWrt 25.12.x AArch64 设备仍待真机验收。
 
+2026-12-19：手动“更新”改为仅下载、校验并覆盖配置文件，不重启内核；定时更新仍保持更新后重启及失败回滚。新 `.run` SHA-256 为 `779c505cd66c456e0eeda0133ecb31d43491cb10bbda51bd160a5b764edeaa64`；真机手动更新流程仍待验收。
+
 不得将部分通过视为完整验收通过。

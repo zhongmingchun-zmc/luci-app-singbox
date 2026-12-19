@@ -285,7 +285,7 @@ save_profile() {
  chmod 600 /etc/config/singbox 2>/dev/null || :
 }
 replace_file() {
- id=$1; tmp=$2; name=$3; source=$4; url=$5
+ id=$1; tmp=$2; name=$3; source=$4; url=$5; restart=${6:-1}; mode=${7:-import}
  old=$CONFIGS/$id.json; backup=$BACKUPS/$id.json
  was_running=0; [ -n "$(running_pid)" ] && [ "$(running_id)" = "$id" ] && was_running=1
  if [ -f "$old" ] && cmp -s "$old" "$tmp"; then rm -f "$tmp"; UPDATED=0; save_profile "$id" "$name" "$source" "$url"; record '无更新'; ok '内容无变化'; return; fi
@@ -296,7 +296,7 @@ replace_file() {
  [ ! -f "$backup" ] || chmod 600 "$backup"
  mv -f "$tmp" "$old" || fail '保存失败'
  chmod 600 "$old"
- if [ "$was_running" -eq 1 ]; then
+ if [ "$restart" -eq 1 ] && [ "$was_running" -eq 1 ]; then
   log_client info "重启内核：$name"
   "$INIT" restart >/dev/null 2>&1
   if ! wait_running; then
@@ -313,7 +313,13 @@ replace_file() {
  save_profile "$id" "$name" "$source" "$url"
  UPDATED=1
  record '更新成功'
- if [ "$source" = subscription ]; then log_client info "订阅导入成功：$name"; else log_client info "本地配置导入成功：$name"; fi
+ if [ "$mode" = update ]; then
+  log_client info "配置更新成功：$name"
+ elif [ "$source" = subscription ]; then
+  log_client info "订阅导入成功：$name"
+ else
+  log_client info "本地配置导入成功：$name"
+ fi
  ok '配置已保存'
 }
 stage_download() {
@@ -334,16 +340,16 @@ do_download() {
  tmp=$(mktemp "$CONFIGS/.download.XXXXXX") || fail '空间不足'
  trap 'rm -f "$tmp"; rmdir "$STATE/lock" 2>/dev/null || :' EXIT HUP INT TERM
  stage_download "$name" "$url" "$tmp"
- replace_file "$id" "$tmp" "$name" subscription "$url"
+ replace_file "$id" "$tmp" "$name" subscription "$url" 1 import
 }
 do_update() {
- id=$1; valid_id "$id" && exists "$id" || fail '配置不存在'
+ id=$1; restart=${2:-0}; valid_id "$id" && exists "$id" || fail '配置不存在'
  [ "$(profile "$id" source)" = subscription ] || fail '此配置不是订阅型'
  url=$(profile "$id" url); valid_url "$url" || fail '订阅 URL 无效'
  tmp=$(mktemp "$CONFIGS/.update.XXXXXX") || fail '空间不足'
  trap 'rm -f "$tmp"; rmdir "$STATE/lock" 2>/dev/null || :' EXIT HUP INT TERM
  stage_download "$(profile "$id" name)" "$url" "$tmp"
- replace_file "$id" "$tmp" "$(profile "$id" name)" subscription "$url"
+ replace_file "$id" "$tmp" "$(profile "$id" name)" subscription "$url" "$restart" update
 }
 sync_cron_and_boot() {
  sc_auto=$1; sc_cron=$2; sc_boot=$3
@@ -478,11 +484,11 @@ case "$ACTION" in
  status) status;;
  list) list_profiles;;
  download) lock; do_download "${1:-}" "${2:-}" "${3:-}" "${4:-0}";;
- update) lock; do_update "${1:-}";;
+ update) lock; do_update "${1:-}" 0;;
  scheduled-update)
   lock; [ -n "$(running_pid)" ] || exit 0
   ensure_selected; [ "$(profile "$id" source)" = subscription ] || exit 0
-  UPDATED=0; do_update "$id"
+  UPDATED=0; do_update "$id" 1
   [ "$UPDATED" != 0 ] || restart_internal;;
  view) view_profile "${1:-}";;
  edit) lock; edit_profile "${1:-}" "${2:-}" "${3:-}";;
@@ -510,7 +516,7 @@ case "$ACTION" in
   tmp=$(mktemp "$CONFIGS/.import.XXXXXX") || fail '空间不足'
   trap 'rm -f "$tmp"; rmdir "$STATE/lock" 2>/dev/null || :' EXIT HUP INT TERM
   cp "$src" "$tmp" || fail '空间不足'; rm -f "$src"
-  check_file "$tmp" "$name"; replace_file "$id" "$tmp" "$name" "$source" "$url";;
+  check_file "$tmp" "$name"; replace_file "$id" "$tmp" "$name" "$source" "$url" 1 import;;
  select)
   lock; id=${1:-}; apply=${2:-0}; valid_id "$id" && valid_bool "$apply" && exists "$id" || fail '配置不存在'
   [ -f "$CONFIGS/$id.json" ] || fail '配置文件缺失'

@@ -52,10 +52,21 @@ printf '{ "outbounds": [] }\n' > "$root/expected.json"
 if "$ctl" update home > "$root/result"; then echo 'invalid update succeeded' >&2; exit 1; fi
 cmp "$root/expected.json" "$root/data/configs/home.json"
 grep -q '"ok":false' "$root/result"
+"$ctl" logs | python3 -c 'import json,sys; assert "配置校验失败：Home" in json.load(sys.stdin)["client"]'
 printf '{"changed":true}\n' > "$root/download.json"
+printf '{"changed":true}\n' > "$root/expected-changed.json"
+before=$(cat "$root/restart-count")
 : > "$root/fail-next-restart"
-if "$ctl" update home > "$root/result"; then echo 'failed restart succeeded' >&2; exit 1; fi
-cmp "$root/expected.json" "$root/data/configs/home.json"
+"$ctl" update home | grep -q '"ok":true'
+[ "$(cat "$root/restart-count")" -eq "$before" ]
+[ -f "$root/fail-next-restart" ]
+cmp "$root/expected-changed.json" "$root/data/configs/home.json"
+"$ctl" logs | python3 -c 'import json,sys; log=json.load(sys.stdin)["client"]; assert "配置校验成功：Home" in log and "配置更新成功：Home" in log; assert "重启内核：Home" not in log'
+unlink "$root/fail-next-restart"
+printf '{"scheduled_change":true}\n' > "$root/download.json"
+: > "$root/fail-next-restart"
+if "$ctl" scheduled-update > "$root/result"; then echo 'failed scheduled update succeeded' >&2; exit 1; fi
+cmp "$root/expected-changed.json" "$root/data/configs/home.json"
 grep -q '已恢复旧配置' "$root/result"
 "$ctl" stop | grep -q '"ok":true'
 "$ctl" update home | grep -q '"ok":true'
