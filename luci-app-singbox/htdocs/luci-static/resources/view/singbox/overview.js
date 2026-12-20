@@ -339,12 +339,6 @@ const makeCrossIcon = size => {
  svg.appendChild(svgEl('line', { x1:9.5, y1:2.5, x2:2.5, y2:9.5, stroke:'#dc2626', 'stroke-width':2, 'stroke-linecap':'round' }));
  return svg;
 };
-const makeBackArrowIcon = () => {
- const svg = svgEl('svg', { viewBox:'0 0 20 20', width:'16', height:'16', 'aria-hidden':'true', style:'display:block;flex:0 0 auto' });
- svg.appendChild(svgEl('path', { d:'M11.5 4.5L6 10l5.5 5.5', fill:'none', stroke:'currentColor', 'stroke-width':2, 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
- svg.appendChild(svgEl('path', { d:'M6.5 10H15', fill:'none', stroke:'currentColor', 'stroke-width':2, 'stroke-linecap':'round' }));
- return svg;
-};
 const toastIcon = type => {
  const svg = svgEl('svg', { viewBox:'0 0 20 20', width:'18', height:'18', 'aria-hidden':'true', style:'display:block' });
  svg.appendChild(svgEl('circle', { cx:10, cy:10, r:8, fill:'none', stroke:'currentColor', 'stroke-width':1.6 }));
@@ -372,14 +366,14 @@ const SCORE_COLUMNS = [
  { key:'name', label:'节点', align:'left' },
  { key:'type', label:'协议类型', align:'center' },
  { key:'config_name', label:'配置名称', align:'center' },
- { key:'stars', label:'推荐', align:'center' },
+ { key:'stars', label:'推荐程度', align:'center' },
  { key:'score', label:'综合评分', align:'center' },
  { key:'availability', label:'可用率', align:'center' },
  { key:'current', label:'最新测速延迟', align:'center' },
  { key:'avg', label:'周期平均', align:'center' },
  { key:'current_ts', label:'测速时间', align:'center' }
 ];
-const SCORE_MOBILE_SORTS = [['stars','推荐'],['score','综合评分'],['availability','可用率'],['current','最新延迟']];
+const SCORE_MOBILE_SORTS = [['stars','推荐程度'],['score','综合评分'],['availability','可用率'],['current','最新延迟']];
 const SCORE_TABLE_CSS = '#singbox-score-table{width:100% !important;min-width:960px;table-layout:fixed;margin:0}'
  + '#singbox-score-table th,#singbox-score-table td{padding:7px 6px !important;vertical-align:middle !important;text-align:center}'
  + '#singbox-score-table th:nth-child(1),#singbox-score-table td:nth-child(1){text-align:left}'
@@ -390,9 +384,10 @@ const SCORE_TABLE_CSS = '#singbox-score-table{width:100% !important;min-width:96
  + '#singbox-score-table tbody tr.singbox-score-row:hover{background:#f8fafc}'
  + '#singbox-score-table tbody tr.singbox-score-missing{background:#f3f4f6;color:#6b7280}'
  + '#singbox-score-table tbody tr.singbox-score-missing:hover{background:#eef0f3}'
+ + '#singbox-score-table-wrap{overflow-y:scroll !important;scrollbar-gutter:stable}'
  + '.singbox-score-stars{color:#f59e0b;letter-spacing:1px;white-space:nowrap;font-size:13px}'
- + '.singbox-score-name{overflow-wrap:anywhere;line-height:1.35}'
- + '.singbox-score-name-line{display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0}'
+ + '.singbox-score-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;overflow-wrap:normal;line-height:1.35}'
+ + '.singbox-score-name-line{display:flex;align-items:center;gap:4px;flex-wrap:nowrap;min-width:0}'
  + '.singbox-score-node-meta{display:flex;align-items:center;gap:6px;min-width:0;margin-top:1px;font-size:11px;line-height:1.5;color:#6b7280;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:nowrap}'
  + '.singbox-score-server{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
  + '.singbox-score-badge{display:inline-block;font-size:11px;padding:0 5px;border-radius:9px;border:1px solid #d1d5db;color:#6b7280;white-space:nowrap}'
@@ -426,14 +421,17 @@ const SCORE_TABLE_CSS = '#singbox-score-table{width:100% !important;min-width:96
  + '.singbox-score-detail-grid>div{min-width:0;overflow-wrap:anywhere}'
  + '.singbox-score-mobile-sort{display:none}'
  + '.singbox-score-best-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;margin:0;line-height:1.2;white-space:nowrap;flex:0 0 auto}'
- + '.singbox-score-best-btn[data-best-view="1"]{background:#fffbeb;border-color:#f59e0b;color:#92400e}'
+ + '#singbox-score-toolbar .singbox-score-filter-btns>.btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;height:38px;min-height:38px;padding:0 13px;margin:0;font-size:12.8px;line-height:1;white-space:nowrap;flex:0 0 auto}'
+ + '#singbox-score-toolbar .singbox-score-best-pc{width:105px !important;background:linear-gradient(135deg,#fff3b0 0%,#f7c948 55%,#e9a90c 100%) !important;border:1px solid #e0a008 !important;color:#6b3f00 !important;font-weight:600;box-shadow:0 1px 2px rgba(180,120,0,.18),inset 0 1px 0 rgba(255,255,255,.6)}'
+ + '#singbox-score-toolbar .singbox-score-best-pc:hover,#singbox-score-toolbar .singbox-score-best-pc:focus{background:linear-gradient(135deg,#fff7cc 0%,#f9d35e 55%,#ecb21a 100%) !important;color:#6b3f00 !important;box-shadow:0 2px 5px rgba(180,120,0,.22),inset 0 1px 0 rgba(255,255,255,.65)}'
  + '.singbox-score-best-btn svg{pointer-events:none}'
  + '.singbox-score-best-mobile{display:none}'
- + '.singbox-score-best-toggle{display:inline-flex;align-items:center;gap:5px;margin:0 0 0 2px;font-size:12px;line-height:1.3;color:#6b7280;white-space:nowrap;cursor:pointer;user-select:none;flex:0 0 auto}'
+ + '.singbox-score-best-toggle{display:inline-flex;align-items:center;gap:6px;margin:0;min-height:38px;font-size:12px;line-height:1;color:#6b7280;white-space:nowrap;cursor:pointer;user-select:none;flex:0 0 auto}'
  + '.singbox-score-best-toggle[data-disabled="1"]{color:#9ca3af;cursor:not-allowed}'
- + '.singbox-score-best-toggle>input{width:14px;height:14px;margin:0;accent-color:#f59e0b;cursor:pointer;flex:0 0 auto}'
+ + '.singbox-score-best-toggle>input{position:static !important;top:auto !important;right:auto !important;width:16px !important;height:16px !important;margin:0 !important;padding:0 !important;accent-color:#f59e0b;cursor:pointer;flex:0 0 auto;vertical-align:middle}'
  + '.singbox-score-best-toggle>input:disabled{cursor:not-allowed}'
- + '.singbox-score-best-badge{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;height:18px;padding:0 6px;border-radius:9px;border:1px solid #e0a008;background:linear-gradient(135deg,#fff3b0 0%,#f7c948 55%,#e9a90c 100%);color:#6b3f00;font-size:11px;font-weight:700;line-height:1;letter-spacing:.3px;white-space:nowrap;box-shadow:0 1px 2px rgba(180,120,0,.22),inset 0 1px 0 rgba(255,255,255,.65);text-shadow:0 1px 0 rgba(255,255,255,.35)}'
+ + '.singbox-score-best-toggle-mobile{display:none}'
+ + '.singbox-score-best-badge{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;box-sizing:border-box;height:16px;padding:0 5px;border-radius:8px;border:1px solid #e0a008;background:linear-gradient(135deg,#fff3b0 0%,#f7c948 55%,#e9a90c 100%);color:#6b3f00;font-size:11px;font-weight:700;line-height:14px;letter-spacing:.3px;white-space:nowrap;box-shadow:0 1px 2px rgba(180,120,0,.22),inset 0 1px 0 rgba(255,255,255,.65);text-shadow:0 1px 0 rgba(255,255,255,.35)}'
  + '@media (max-width:760px){'
  + '.singbox-score-detail-grid{grid-template-columns:repeat(2,minmax(0,1fr))}'
  + '.singbox-score-panel{height:auto !important;min-height:0 !important;max-height:none !important;padding:12px !important;gap:10px !important;overflow:visible !important}'
@@ -472,8 +470,9 @@ const SCORE_TABLE_CSS = '#singbox-score-table{width:100% !important;min-width:96
  + '#singbox-score-toolbar .singbox-score-range-row{display:flex !important;align-items:center;justify-content:flex-start;gap:6px !important;width:100%;min-width:0;min-height:42px;line-height:1.5}'
  + '#singbox-score-toolbar .singbox-score-range-row>select{flex:0 0 auto}'
  + '.singbox-score-toolbar-left>.singbox-score-filter-row{display:flex !important;flex:0 0 auto;flex-wrap:wrap;align-items:center;gap:6px !important;width:100%;min-width:0;min-height:42px;white-space:normal !important}'
- + '.singbox-score-toolbar-left>.singbox-score-filter-row>input{flex:1 1 80px;width:auto !important;min-width:0;max-width:100% !important}'
- + '.singbox-score-filter-row>.singbox-score-filter-btns{display:inline-flex;align-items:center;gap:8px !important;flex:0 0 auto;margin-left:auto;white-space:nowrap}'
+ + '.singbox-score-toolbar-left>.singbox-score-filter-row>input{flex:1 1 56px;width:auto !important;min-width:0;max-width:100% !important}'
+ + '.singbox-score-filter-row>.singbox-score-filter-btns{display:grid !important;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;gap:8px !important;width:112px;flex:0 0 auto;margin-left:auto;white-space:nowrap}'
+ + '.singbox-score-filter-row>.singbox-score-filter-btns>.btn{width:100% !important;min-width:0;padding:0 4px !important}'
  + '.singbox-score-filter-row>.singbox-score-filter-btns>.btn{flex:0 0 auto}'
  + '.singbox-score-toolbar-left>.singbox-score-filter-hint{flex:0 0 auto;width:100%;margin-left:0}'
  + '.singbox-score-toolbar-actions{flex-wrap:wrap;align-items:center;justify-content:flex-end}'
@@ -486,12 +485,13 @@ const SCORE_TABLE_CSS = '#singbox-score-table{width:100% !important;min-width:96
  + '.singbox-score-mobile-sort .singbox-score-mobile-sort-btn[data-active="1"]{color:#2563eb;border-color:#2563eb;background:#eff6ff}'
  + '.singbox-score-mobile-sort .singbox-score-mobile-sort-arrow{position:absolute;right:4px;top:50%;transform:translateY(-50%);display:inline-block;width:6px;font-size:8px;line-height:1;text-align:center}'
  + '.singbox-score-best-pc{display:none !important}'
- + '.singbox-score-best-mobile{display:inline-flex !important;align-items:center;justify-content:center;flex:0 0 auto;box-sizing:border-box;height:42px;min-height:42px;margin:0;padding:0 10px;font-size:12px;line-height:1;white-space:nowrap}'
- + '#singbox-score-toolbar .singbox-score-best-mobile{box-sizing:border-box !important;height:42px !important;min-height:42px !important;padding:0 10px !important;margin:0 !important;font-size:12px !important;line-height:1 !important;white-space:nowrap !important}'
- + '#singbox-score-toolbar .singbox-score-range-row>.singbox-select{flex:0 1 auto;min-width:0;max-width:calc(100% - 162px)}'
+ + '.singbox-score-best-mobile{display:inline-flex !important;align-items:center;justify-content:center;flex:0 0 auto;box-sizing:border-box;width:90px;height:42px;min-height:42px;margin:0;padding:0;font-size:12px;line-height:1;white-space:nowrap}'
+ + '#singbox-score-toolbar .singbox-score-best-mobile{box-sizing:border-box !important;width:90px !important;height:42px !important;min-height:42px !important;padding:0 !important;margin:0 !important;font-size:12px !important;line-height:1 !important;white-space:nowrap !important}'
+ + '#singbox-score-toolbar .singbox-score-range-row>.singbox-select{flex:1 1 0;min-width:0;width:auto !important;max-width:100%}'
  + '#singbox-score-toolbar .singbox-score-range-row>.singbox-select>.singbox-select-trigger{box-sizing:border-box;height:42px;min-height:42px}'
  + '#singbox-score-table td.singbox-score-cell-name .singbox-score-best-badge{flex:0 0 auto;height:16px;padding:0 5px;font-size:10px;line-height:14px}'
- + '.singbox-score-toolbar-left>.singbox-score-filter-row>.singbox-score-best-toggle{flex:0 0 auto;margin-left:auto;font-size:12px;line-height:1.3}'
+ + '.singbox-score-toolbar-left>.singbox-score-filter-row>.singbox-score-best-toggle{display:none !important}'
+ + '.singbox-score-best-toggle-mobile{display:inline-flex !important;align-items:center;justify-content:center;box-sizing:border-box;flex:0 0 auto;width:16px;min-width:16px;height:42px;min-height:42px;padding:0;margin:0;font-size:12px;line-height:1}'
  + '}';
 const SCORE_NARROW_CSS = '@media (max-width:360px){'
  + '#singbox-score-table tbody tr.singbox-score-row{gap:8px 5px;padding:9px 10px}'
@@ -612,6 +612,7 @@ return view.extend({
   this.scoreFilterQuery = '';
   this.scoreBestView = false; this.scoreBestBtn = null; this.scoreBestBtnMobile = null;
   this.scoreBestBadgeToggle = null; this.scoreBestBadgeToggleLabel = null;
+  this.scoreBestBadgeToggleMobile = null; this.scoreBestBadgeToggleLabelMobile = null;
   try { this.scoreShowBestBadge = Boolean(window.localStorage && window.localStorage.getItem(SCORE_BEST_BADGE_KEY) === '1'); } catch (_) { this.scoreShowBestBadge = false; }
   this.saved = null; this.autoDraftChecked = false; this.stateLine = E('div'); this.profileSelect = createSelect([], { name:'profile', placeholder:'请选择', onChange:() => this.updateDraftIndicator() });
   this.profileSelect.style.cssText = 'width:260px;min-width:0;max-width:100%;margin:0';
@@ -697,16 +698,19 @@ return view.extend({
   this.scoreFilterResetBtn = btn('重置', () => { this.resetScoreFilter(); if (this.scoreFilterResetBtn && this.scoreFilterResetBtn.blur) this.scoreFilterResetBtn.blur(); }, 'singbox-score-filter-btn'); this.scoreFilterResetBtn.style.margin = '0';
   this.scoreBestBtn = btn('查看最佳节点', () => this.toggleScoreBestView(), 'singbox-score-best-btn singbox-score-best-pc'); this.scoreBestBtn.style.margin = '0';
   this.scoreBestBtnMobile = btn('查看最佳节点', () => this.toggleScoreBestView(), 'singbox-score-best-btn singbox-score-best-mobile'); this.scoreBestBtnMobile.style.margin = '0';
-  this.scoreBestBadgeToggle = E('input', { type:'checkbox', style:'margin:0;width:14px;height:14px;accent-color:#f59e0b;cursor:pointer;flex:0 0 auto', change: () => this.onScoreBestBadgeChange(Boolean(this.scoreBestBadgeToggle && this.scoreBestBadgeToggle.checked)) });
+  this.scoreBestBadgeToggle = E('input', { type:'checkbox', 'aria-label':'始终显示「最佳」徽章', style:'margin:0;width:16px;height:16px;accent-color:#f59e0b;cursor:pointer;flex:0 0 auto', change: () => this.onScoreBestBadgeChange(Boolean(this.scoreBestBadgeToggle && this.scoreBestBadgeToggle.checked)) });
   this.scoreBestBadgeToggle.checked = Boolean(this.scoreShowBestBadge);
-  this.scoreBestBadgeToggleLabel = E('label', { 'class':'singbox-score-best-toggle', title:'勾选后，默认节点评分列表也显示「最佳」徽章' }, [this.scoreBestBadgeToggle, E('span', {}, '默认列表显示「最佳」徽章')]);
+  this.scoreBestBadgeToggleLabel = E('label', { 'class':'singbox-score-best-toggle', title:'勾选后，始终在节点评分列表显示「最佳」徽章' }, [this.scoreBestBadgeToggle, E('span', { 'class':'singbox-score-best-toggle-text' }, '始终显示「最佳」徽章')]);
+  this.scoreBestBadgeToggleMobile = E('input', { type:'checkbox', 'aria-label':'始终显示「最佳」徽章', style:'margin:0;width:16px;height:16px;accent-color:#f59e0b;cursor:pointer;flex:0 0 auto', change: () => this.onScoreBestBadgeChange(Boolean(this.scoreBestBadgeToggleMobile && this.scoreBestBadgeToggleMobile.checked)) });
+  this.scoreBestBadgeToggleMobile.checked = Boolean(this.scoreShowBestBadge);
+  this.scoreBestBadgeToggleLabelMobile = E('label', { 'class':'singbox-score-best-toggle singbox-score-best-toggle-mobile', title:'始终显示「最佳」徽章' }, [this.scoreBestBadgeToggleMobile]);
   const scoreFilterBtns = E('span', { 'class':'singbox-score-filter-btns', style:'display:inline-flex;align-items:center;gap:6px;flex:0 0 auto;white-space:nowrap' }, [this.scoreFilterBtn, this.scoreFilterResetBtn, this.scoreBestBtn]);
   this.scoreFilterHint = E('span', { style:'font-size:12px;color:#6b7280;white-space:nowrap;margin-left:2px' });
   const scoreLeftGroup = E('div', { 'class':'singbox-score-toolbar-left', style:'display:flex;align-items:center;gap:10px;flex-wrap:wrap;flex:1 1 auto;min-width:0' }, [
    scoreMasterLabel,
    E('span', { 'class':'singbox-score-divider' }),
    E('span', { 'class':'singbox-score-range-row', style:'display:inline-flex;align-items:center;gap:6px;font-size:13px;color:#525f7f;white-space:nowrap' }, [
-    E('span', {}, '统计范围'), this.scoreRange, this.scoreBestBtnMobile
+    E('span', {}, '统计范围'), this.scoreRange, this.scoreBestBtnMobile, this.scoreBestBadgeToggleLabelMobile
    ]),
    E('span', { 'class':'singbox-score-divider' }),
    E('span', { 'class':'singbox-score-filter-row', style:'display:inline-flex;align-items:center;gap:6px;font-size:13px;color:#525f7f;white-space:nowrap' }, [
@@ -1336,20 +1340,21 @@ return view.extend({
     button.setAttribute('data-best-view', view ? '1' : '0');
    }
    if (typeof button.replaceChildren === 'function') {
-    if (view) button.replaceChildren(makeBackArrowIcon());
-    else button.replaceChildren('查看最佳节点');
+    button.replaceChildren(view ? '返回节点列表' : '查看最佳节点');
    }
   }
-  if (this.scoreBestBadgeToggle) {
-   this.scoreBestBadgeToggle.disabled = !ready;
-   this.scoreBestBadgeToggle.checked = Boolean(this.scoreShowBestBadge);
+  for (const toggle of [this.scoreBestBadgeToggle, this.scoreBestBadgeToggleMobile]) {
+   if (!toggle) continue;
+   toggle.disabled = !ready;
+   toggle.checked = Boolean(this.scoreShowBestBadge);
   }
-  if (this.scoreBestBadgeToggleLabel) {
-   const title = ready
-    ? '勾选后，默认节点评分列表也显示「最佳」徽章'
-    : ('测速样本不足，至少需要 ' + this.scoreBestCount(data) + ' 个节点各完成 ' + this.scoreBestMinRounds(data) + ' 轮测速后可勾选');
-   this.scoreBestBadgeToggleLabel.title = title;
-   if (this.scoreBestBadgeToggleLabel.setAttribute) this.scoreBestBadgeToggleLabel.setAttribute('data-disabled', ready ? '0' : '1');
+  const toggleTitle = ready
+   ? '勾选后，始终在节点评分列表显示「最佳」徽章'
+   : ('测速样本不足，至少需要 ' + this.scoreBestCount(data) + ' 个节点各完成 ' + this.scoreBestMinRounds(data) + ' 轮测速后可勾选');
+  for (const label of [this.scoreBestBadgeToggleLabel, this.scoreBestBadgeToggleLabelMobile]) {
+   if (!label) continue;
+   label.title = toggleTitle;
+   if (label.setAttribute) label.setAttribute('data-disabled', ready ? '0' : '1');
   }
  },
  onScoreBestBadgeChange: function(checked) {
@@ -1637,7 +1642,7 @@ return view.extend({
     ].filter(Boolean))
    ].filter(Boolean));
    const typeCell = E('td', { 'class':'singbox-score-cell-type', 'data-label':'协议', style:'font-size:12px;color:#525f7f;overflow-wrap:anywhere;' + (missing ? 'color:#6b7280' : '') }, node.type || '—');
-   const starsCell = E('td', { 'class':'singbox-score-cell-stars', 'data-label':'推荐' }, node.score == null ? '—' : E('span', { 'class':'singbox-score-stars' }, starText(node.stars)));
+   const starsCell = E('td', { 'class':'singbox-score-cell-stars', 'data-label':'推荐程度' }, node.score == null ? '—' : E('span', { 'class':'singbox-score-stars' }, starText(node.stars)));
    const configCell = E('td', { 'class':'singbox-score-cell-config', 'data-label':'配置', style:'font-size:12px;color:#374151;overflow-wrap:anywhere;' + (missing ? 'color:#6b7280' : '') }, node.config_name || '—');
    const scoreCell = E('td', { 'class':'singbox-score-cell-score', 'data-label':'综合评分', style:'font-weight:600;' + (node.score == null ? 'color:#6b7280;' : 'color:' + scoreColor(node.score) + ';') }, node.score == null ? '—' : String(node.score));
    const availCell = E('td', { 'class':'singbox-score-cell-availability', 'data-label':'可用率' }, node.availability == null ? '—' : E('span', { title:(node.ok_probes || 0) + '/' + (node.probes || 0) + ' 次成功，' + (node.rounds || 0) + ' 轮样本' }, Number(node.availability).toFixed(1) + '%'));

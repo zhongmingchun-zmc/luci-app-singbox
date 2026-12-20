@@ -174,18 +174,21 @@ const scoreColorOf = row => {
 };
 if (scoreColorOf(rowA) !== '#16a34a' || scoreColorOf(rowB) !== '#2563eb' || scoreColorOf(rowC) !== '#dc2626') throw new Error('score colors wrong: ' + [scoreColorOf(rowA), scoreColorOf(rowB), scoreColorOf(rowC)].join(','));
 const mobileLabels = rowA.children.map(cell => cell.attrs['data-label'] || '');
-if (mobileLabels.join(',') !== ',协议,配置,推荐,综合评分,可用率,最新延迟,周期平均,测速时间') throw new Error('mobile card labels missing: ' + mobileLabels.join(','));
+if (mobileLabels.join(',') !== ',协议,配置,推荐程度,综合评分,可用率,最新延迟,周期平均,测速时间') throw new Error('mobile card labels missing: ' + mobileLabels.join(','));
 if (!source.includes('grid-template-columns:repeat(12,minmax(0,1fr))') || !source.includes('grid-template-columns:repeat(5,minmax(0,1fr))')) throw new Error('mobile card/tab grid css missing');
 if (!source.includes('text-overflow:ellipsis;white-space:nowrap;overflow-wrap:normal') || !source.includes('font-size:12px;line-height:1.4')) throw new Error('mobile node name should be compact and ellipsis-truncated');
+if (!source.includes('.singbox-score-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;overflow-wrap:normal;line-height:1.35}') || !source.includes('.singbox-score-name-line{display:flex;align-items:center;gap:4px;flex-wrap:nowrap;min-width:0}')) throw new Error('score name should stay single-line to keep row height stable');
+if (!source.includes('.singbox-score-best-badge{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;box-sizing:border-box;height:16px;padding:0 5px;border-radius:8px;') || !source.includes('font-size:11px;font-weight:700;line-height:14px;')) throw new Error('best badge height should match score text line to keep row height stable');
+if (!source.includes('#singbox-score-table-wrap{overflow-y:scroll !important;scrollbar-gutter:stable}')) throw new Error('score table should reserve scrollbar gutter to avoid horizontal shift');
 if (!source.includes("'class':'singbox-score-filter-btns'") || !source.includes('white-space:nowrap !important}')) throw new Error('mobile filter buttons and time single-line css missing');
 if (!source.includes('.singbox-score-status-line .singbox-score-status-sep{display:none}') || !source.includes('.singbox-score-status-line{display:flex;flex-direction:column')) throw new Error('mobile status line should stack each phrase');
-if (!source.includes("const SCORE_MOBILE_SORTS = [['stars','推荐'],['score','综合评分'],['availability','可用率'],['current','最新延迟']]") || !source.includes("'class':'singbox-score-mobile-sort'")) throw new Error('mobile sort bar missing');
+if (!source.includes("const SCORE_MOBILE_SORTS = [['stars','推荐程度'],['score','综合评分'],['availability','可用率'],['current','最新延迟']]") || !source.includes("'class':'singbox-score-mobile-sort'")) throw new Error('mobile sort bar missing');
 if (!source.includes("singbox-score-cell-config{grid-column:4 / span 3;grid-row:3}") || !source.includes("singbox-score-cell-availability{grid-column:4 / span 3;grid-row:2}")) throw new Error('mobile config field should align with availability column');
 if (!source.includes('singbox-score-cell-stars{grid-column:10 / span 3;grid-row:1;display:flex;flex-direction:column;align-items:flex-start;')) throw new Error('mobile rating should align with average column');
 if (!source.includes('justify-content:center;width:100%;min-width:0;margin:0 !important') || !source.includes('.singbox-score-mobile-sort-arrow{position:absolute')) throw new Error('mobile sort button text should stay centered');
 if (!source.includes('#singbox-score-toolbar .singbox-score-switch{flex-direction:row-reverse;align-self:flex-start;align-items:center;min-height:42px;line-height:1.5}')) throw new Error('mobile switch should sit right of its label');
 if (!source.includes('#singbox-score-toolbar .singbox-score-range-row{display:flex !important;align-items:center;justify-content:flex-start;gap:6px !important;width:100%;min-width:0;min-height:42px;line-height:1.5}')) throw new Error('mobile range row should align left with filter input');
-if (!source.includes('.singbox-score-filter-row>.singbox-score-filter-btns{display:inline-flex;align-items:center;gap:8px !important;')) throw new Error('mobile filter buttons should align as a right-side pair');
+if (!source.includes('.singbox-score-toolbar-left>.singbox-score-filter-row>input{flex:1 1 56px;width:auto !important;min-width:0;max-width:100% !important}') || !source.includes('.singbox-score-filter-row>.singbox-score-filter-btns{display:grid !important;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;gap:8px !important;width:112px;') || !source.includes('.singbox-score-filter-row>.singbox-score-filter-btns>.btn{width:100% !important;min-width:0;padding:0 4px !important}')) throw new Error('mobile filter buttons should align as a right-side pair');
 if (!source.includes('grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto auto') || !source.includes('justify-content:flex-end')) throw new Error('mobile action buttons should keep cleanup/settings right-aligned');
 const fmtTime = ts => {
   const d = new Date(ts * 1000), p = v => String(v).padStart(2, '0');
@@ -438,12 +441,19 @@ if (instance.loadSavedTab() !== 'start') throw new Error('invalid saved tab shou
 
 // Best-node list: toggle, back arrow, toast, voting threshold, and optional badges in the default list.
 if (!source.includes("'singbox-score-best-btn singbox-score-best-pc'") || !source.includes("'singbox-score-best-btn singbox-score-best-mobile'")) throw new Error('best node buttons missing');
-if (!source.includes("E('span', {}, '统计范围'), this.scoreRange, this.scoreBestBtnMobile")) throw new Error('mobile best button should sit right of statistics range');
+if (!source.includes("E('span', {}, '统计范围'), this.scoreRange, this.scoreBestBtnMobile, this.scoreBestBadgeToggleLabelMobile")) throw new Error('mobile best button and checkbox should sit right of statistics range');
 if (!source.includes("[this.scoreFilterBtn, this.scoreFilterResetBtn, this.scoreBestBtn]")) throw new Error('desktop best button should sit right of filter and reset');
-if (!source.includes("'class':'singbox-score-best-toggle'") || !source.includes('默认列表显示「最佳」徽章')) throw new Error('best badge checkbox missing');
+if (!source.includes("'class':'singbox-score-best-toggle'") || !source.includes('始终显示「最佳」徽章') || source.includes('默认列表显示「最佳」徽章')) throw new Error('best badge checkbox label wrong');
+if (!source.includes("this.scoreBestBadgeToggleLabelMobile = E('label', { 'class':'singbox-score-best-toggle singbox-score-best-toggle-mobile', title:'始终显示「最佳」徽章' }, [this.scoreBestBadgeToggleMobile])") || !source.includes("E('span', { 'class':'singbox-score-best-toggle-text' }, '始终显示「最佳」徽章')")) throw new Error('mobile badge checkbox should hide the label text');
 if (!source.includes('linear-gradient(135deg,#fff3b0 0%,#f7c948 55%,#e9a90c 100%)') || !source.includes('.singbox-score-best-badge{')) throw new Error('golden best badge css missing');
 if (!source.includes('.singbox-score-best-mobile{display:none}') || !source.includes('.singbox-score-best-pc{display:none !important}') || !source.includes('.singbox-score-best-mobile{display:inline-flex !important;')) throw new Error('responsive best button css missing');
-if (!source.includes('.singbox-score-range-row>.singbox-select>.singbox-select-trigger{box-sizing:border-box;height:42px;min-height:42px}') || !source.includes('.singbox-score-filter-row>.singbox-score-best-toggle{flex:0 0 auto;margin-left:auto;')) throw new Error('mobile best button alignment css missing');
+if (!source.includes('#singbox-score-toolbar .singbox-score-best-pc{width:105px !important;background:linear-gradient(135deg,#fff3b0 0%,#f7c948 55%,#e9a90c 100%) !important;') || source.includes('singbox-score-best-pc[data-best-view="1"]') || source.includes('.singbox-score-best-btn[data-best-view="1"]')) throw new Error('desktop best button should stay gold before and after toggle');
+if (!source.includes("button.replaceChildren(view ? '返回节点列表' : '查看最佳节点');") || source.includes('makeBackArrowIcon')) throw new Error('best button should only change its text');
+if (!source.includes('#singbox-score-toolbar .singbox-score-filter-btns>.btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;height:38px;min-height:38px;padding:0 13px;margin:0;font-size:12.8px;line-height:1;white-space:nowrap;flex:0 0 auto}')) throw new Error('filter and best buttons should share height and padding');
+if (!source.includes('.singbox-score-best-toggle>input{position:static !important;top:auto !important;right:auto !important;width:16px !important;height:16px !important;margin:0 !important;')) throw new Error('best checkbox should not inherit Argon label input offset');
+if (!source.includes('#singbox-score-toolbar .singbox-score-range-row>.singbox-select{flex:1 1 0;min-width:0;width:auto !important;max-width:100%}') || !source.includes('.singbox-score-best-toggle-mobile{display:inline-flex !important;align-items:center;justify-content:center;box-sizing:border-box;flex:0 0 auto;width:16px;min-width:16px;height:42px;min-height:42px;padding:0;margin:0;')) throw new Error('mobile best checkbox should sit right of best button and align right edge');
+if (!source.includes("#singbox-score-toolbar .singbox-score-best-mobile{box-sizing:border-box !important;width:90px !important;height:42px !important;min-height:42px !important;padding:0 !important;") || !(90 + 6 + 16 === 112)) throw new Error('mobile best button and filter group should share the same right-side width');
+if (!source.includes('.singbox-score-toolbar-left>.singbox-score-filter-row>.singbox-score-best-toggle{display:none !important}') || !source.includes('.singbox-score-best-toggle-mobile{display:none}')) throw new Error('desktop/mobile best checkboxes should toggle visibility');
 
 {
  const savedScoreData = instance.scoreData;
@@ -456,6 +466,8 @@ if (!source.includes('.singbox-score-range-row>.singbox-select>.singbox-select-t
  instance.scoreBestBtnMobile = mkEl('button');
  instance.scoreBestBadgeToggle = mkEl('input');
  instance.scoreBestBadgeToggleLabel = mkEl('label');
+ instance.scoreBestBadgeToggleMobile = mkEl('input');
+ instance.scoreBestBadgeToggleLabelMobile = mkEl('label');
  instance.scoreBestView = false;
  instance.scoreShowBestBadge = false;
  instance.scoreData = bestData;
@@ -483,9 +495,8 @@ if (!source.includes('.singbox-score-range-row>.singbox-select>.singbox-select-t
  if (!textOf(instance.scoreFilterHint).includes('共 3 个最佳节点')) throw new Error('best view hint wrong: ' + textOf(instance.scoreFilterHint));
  for (const button of [instance.scoreBestBtn, instance.scoreBestBtnMobile]) {
   if (button.attrs['data-best-view'] !== '1' || button.attrs['aria-label'] !== '返回原始节点评分列表') throw new Error('best button back state attrs wrong');
-  if (textOf(button) !== '') throw new Error('best button should show only back arrow icon in best view');
-  const svg = [...walk(button)].find(node => node.tagName === 'SVG');
-  if (!svg || svg.children.length !== 2) throw new Error('back arrow icon missing');
+  if (textOf(button) !== '返回节点列表') throw new Error('best button should only change text in best view');
+  if ([...walk(button)].some(node => node.tagName === 'SVG')) throw new Error('best button should not render back arrow icon');
  }
 
  instance.scoreFilterInput.value = 'Best-B';
@@ -500,12 +511,12 @@ if (!source.includes('.singbox-score-range-row>.singbox-select>.singbox-select-t
  if (tableBadgeCount() !== 0) throw new Error('default list badges should stay hidden when unchecked');
  for (const button of [instance.scoreBestBtn, instance.scoreBestBtnMobile]) {
   if (button.attrs['data-best-view'] !== '0' || textOf(button) !== '查看最佳节点' || button.attrs['aria-label'] !== '查看最佳节点列表') throw new Error('best button default label not restored');
-  if ([...walk(button)].some(node => node.tagName === 'SVG')) throw new Error('back arrow should be cleared after leaving best view');
+  if ([...walk(button)].some(node => node.tagName === 'SVG')) throw new Error('best button should stay text-only after leaving best view');
  }
 
  instance.scoreBestBadgeToggle.checked = true;
  instance.onScoreBestBadgeChange(true);
- if (!instance.scoreShowBestBadge || !instance.scoreBestBadgeToggle.checked) throw new Error('badge checkbox state not stored');
+ if (!instance.scoreShowBestBadge || !instance.scoreBestBadgeToggle.checked || !instance.scoreBestBadgeToggleMobile.checked) throw new Error('badge checkbox state not stored');
  if (bestRowNames() !== 'Other-D,Best-C,Best-A,Best-B' || tableBadgeCount() !== 3) throw new Error('checked badge should appear only on three best nodes in default list');
  instance.scoreTbody.children.forEach(row => {
   const name = textOf([...walk(row)].find(node => String((node.attrs || {}).class || '') === 'singbox-score-name'));
@@ -517,7 +528,7 @@ if (!source.includes('.singbox-score-range-row>.singbox-select>.singbox-select-t
 
  instance.scoreData = { ok:true, generated_at:now, range:86400, bucket:900, last_round:now, best_ready:false, best_count:3, best_min_rounds:3, best_min_probes:9, best_keys:[], nodes:[normal, missing, failed] };
  instance.renderScoreTable();
- if (!instance.scoreBestBadgeToggle.disabled || instance.scoreBestBadgeToggleLabel.attrs['data-disabled'] !== '1') throw new Error('badge checkbox should disable when samples are insufficient');
+ if (!instance.scoreBestBadgeToggle.disabled || !instance.scoreBestBadgeToggleMobile.disabled || instance.scoreBestBadgeToggleLabel.attrs['data-disabled'] !== '1' || instance.scoreBestBadgeToggleLabelMobile.attrs['data-disabled'] !== '1') throw new Error('badge checkbox should disable when samples are insufficient');
  instance.toggleScoreBestView();
  if (instance.scoreBestView) throw new Error('best view should not open with insufficient samples');
  if (!instance.lastToast || instance.lastToast.type !== 'error' || !instance.lastToast.message.includes('样本不足') || !instance.lastToast.message.includes('3 轮')) throw new Error('insufficient sample toast wrong: ' + JSON.stringify(instance.lastToast));
@@ -535,6 +546,8 @@ if (!source.includes('.singbox-score-range-row>.singbox-select>.singbox-select-t
  instance.scoreBestBtnMobile = null;
  instance.scoreBestBadgeToggle = null;
  instance.scoreBestBadgeToggleLabel = null;
+ instance.scoreBestBadgeToggleMobile = null;
+ instance.scoreBestBadgeToggleLabelMobile = null;
  instance.scoreBestView = false;
  instance.scoreShowBestBadge = false;
  instance.scoreData = savedScoreData;
