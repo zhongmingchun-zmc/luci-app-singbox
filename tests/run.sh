@@ -14,6 +14,26 @@ pkg_release=$(sed -n 's/^PKG_RELEASE:=//p' "$repo/luci-app-singbox/Makefile")
 [ -n "$pkg_version" ] && [ -n "$pkg_release" ] || { echo 'package version missing from Makefile' >&2; exit 1; }
 grep -q "luci-app-singbox-${pkg_version}-r${pkg_release}.apk" "$repo/packaging/install.sh" || { echo 'installer must reference current APK' >&2; exit 1; }
 grep -q "'luci-app-singbox-${pkg_version}-r${pkg_release}'" "$repo/packaging/install.sh" || { echo 'installer must check current installed version' >&2; exit 1; }
+python3 - "$repo" <<'PY'
+import json
+import pathlib
+import re
+import sys
+
+repo = pathlib.Path(sys.argv[1])
+overview = (repo / 'luci-app-singbox/htdocs/luci-static/resources/view/singbox/overview.js').read_text()
+match = re.search(r"for \(const method of \[([^\]]+)\]\)", overview)
+methods = set(re.findall(r"'([a-z_]+)'", match.group(1)))
+rpcd = (repo / 'luci-app-singbox/root/usr/libexec/rpcd/singbox').read_text()
+listed = json.loads(re.search(r"cat <<'JSON'\n(.*?)\nJSON", rpcd, re.S).group(1))
+acl = json.loads((repo / 'luci-app-singbox/root/usr/share/rpcd/acl.d/luci-app-singbox.json').read_text())['luci-app-singbox']
+allowed = set(acl.get('read', {}).get('ubus', {}).get('singbox', [])) | set(acl.get('write', {}).get('ubus', {}).get('singbox', []))
+missing_list = sorted(methods - set(listed))
+missing_acl = sorted(methods - allowed)
+if missing_list or missing_acl:
+    sys.stderr.write('RPC registration mismatch: rpcd list missing %s; ACL missing %s\n' % (missing_list, missing_acl))
+    sys.exit(1)
+PY
 grep -q 'score.sh post-start' "$repo/luci-app-singbox/root/usr/libexec/singbox/run.sh" || { echo 'kernel start must trigger score sync' >&2; exit 1; }
 if grep -q 'API_BASE/proxies/.*/delay' "$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh"; then echo 'scoring must not call main proxy delay API' >&2; exit 1; fi
 if grep -q 'clash' "$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh"; then echo 'scoring must not depend on Clash API' >&2; exit 1; fi
