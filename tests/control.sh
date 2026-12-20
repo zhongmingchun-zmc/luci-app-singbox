@@ -102,6 +102,42 @@ python3 -c 'import json; d=json.load(open("'$root'/uci.json")); assert d["main.a
 grep -q '^\*/5 \* \* \* \* /usr/libexec/singbox/update.sh' "$root/crontab"
 "$ctl" log-clear client >/dev/null
 "$ctl" start >/dev/null
+
+# Start reports already running only when the probe instance is healthy.
+before=$(cat "$root/restart-count")
+"$ctl" start | grep -q '已经运行'
+[ "$(cat "$root/restart-count")" -eq "$before" ]
+rm -f "$root/probe-pid" "$root/state/score-probe.api"
+"$ctl" start | grep -q '"ok":true'
+[ "$(cat "$root/restart-count")" -eq "$((before + 1))" ]
+[ -f "$root/probe-pid" ] && [ -f "$root/state/score-probe.api" ]
+
+# Kernel control aborts an active scoring round and single-node probes.
+mkdir -p "$root/state/score.active"
+sh -c 'lock=$1; mkdir -p "$lock"; echo $$ > "$lock/pid"; trap "rm -f \"$lock/pid\"; rmdir \"$lock\"; exit 0" TERM; while :; do sleep 1; done' sh "$root/state/score.lock" &
+score_pid=$!
+sh -c 'dir=$1; f="$dir/single.$$"; mkdir -p "$dir"; echo 10.0.0.1 > "$f"; trap "rm -f \"$f\"; exit 0" TERM; while :; do sleep 1; done' sh "$root/state/score.active" &
+single_pid=$!
+i=0
+while [ "$i" -lt 30 ]; do
+ [ -f "$root/state/score.lock/pid" ] && [ -f "$root/state/score.active/single.$single_pid" ] && break
+ sleep 0.1; i=$((i + 1))
+done
+[ -f "$root/state/score.lock/pid" ] && [ -f "$root/state/score.active/single.$single_pid" ]
+"$ctl" restart | grep -q '"ok":true'
+pid_running() {
+ pstate=$(ps -p "$1" -o stat= 2>/dev/null | tr -d ' ')
+ case "$pstate" in ''|Z*) return 1;; *) return 0;; esac
+}
+if pid_running "$score_pid" || pid_running "$single_pid"; then
+ echo 'scoring process survived control restart' >&2
+ kill -KILL "$score_pid" "$single_pid" 2>/dev/null || :
+ exit 1
+fi
+[ ! -d "$root/state/score.lock" ] && [ ! -f "$root/state/score.active/single.$single_pid" ]
+wait "$score_pid" 2>/dev/null || :
+wait "$single_pid" 2>/dev/null || :
+
 : > "$root/delay-next-start"
 "$ctl" restart >/dev/null
 "$ctl" stop >/dev/null

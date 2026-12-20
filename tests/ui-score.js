@@ -229,6 +229,21 @@ instance.toggleScoreSort('name');
 if (rowNames() !== 'Node-A,Node-B,Node-F') throw new Error('name asc order wrong: ' + rowNames());
 instance.toggleScoreSort('name');
 
+const originalScoreData = instance.scoreData;
+instance.scoreData = Object.assign({}, instance.scoreData, {
+  nodes: instance.scoreData.nodes.map((node, index) => Object.assign({}, node, {
+    config_name: ['Zeta', 'Alpha', 'Mid'][index]
+  }))
+});
+instance.renderScoreTable();
+instance.toggleScoreSort('config_name');
+if (rowNames() !== 'Node-A,Node-F,Node-B') throw new Error('config_name desc order wrong: ' + rowNames());
+instance.toggleScoreSort('config_name');
+if (rowNames() !== 'Node-B,Node-F,Node-A') throw new Error('config_name asc order wrong: ' + rowNames());
+instance.toggleScoreSort('config_name');
+instance.scoreData = originalScoreData;
+instance.renderScoreTable();
+
 instance.toggleScoreSort('current_ts');
 if (rowNames() !== 'Node-A,Node-F,Node-B') throw new Error('time desc order wrong: ' + rowNames());
 instance.toggleScoreSort('current_ts');

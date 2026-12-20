@@ -16,8 +16,14 @@ grep -q 'auto_redirect_output_mark' "$repo/luci-app-singbox/root/usr/libexec/sin
 grep -q '0x2024' "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe.uc" || { echo 'probe config must default TUN bypass mark to 0x2024' >&2; exit 1; }
 [ -f "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe-setup.sh" ]
 grep -q 'score-probe-setup.sh' "$repo/luci-app-singbox/root/etc/init.d/singbox" || { echo 'init must prepare persistent probe instance' >&2; exit 1; }
+grep -q 'score-probe-setup.sh prepare' "$repo/luci-app-singbox/root/etc/init.d/singbox" || { echo 'init must prepare probe config before launch' >&2; exit 1; }
+grep -q 'score-probe-setup.sh ready' "$repo/luci-app-singbox/root/etc/init.d/singbox" || { echo 'init must publish probe api only after readiness' >&2; exit 1; }
 grep -q 'procd_open_instance score_probe' "$repo/luci-app-singbox/root/etc/init.d/singbox" || { echo 'init must manage score_probe procd instance' >&2; exit 1; }
 grep -q 'PROBE_API_FILE' "$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh" || { echo 'scoring must read persistent probe API state' >&2; exit 1; }
+grep -q 'probe_health' "$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh" || { echo 'scoring must health-check probe API before use' >&2; exit 1; }
+grep -q 'const endpoints = list(config.endpoints)' "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe.uc" || { echo 'probe config must include endpoints' >&2; exit 1; }
+if grep -q '!item.uuid && !item.password' "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe.uc"; then echo 'probe config must not require uuid/password credentials' >&2; exit 1; fi
+grep -q '"score_save_settings":.*"threads":1' "$repo/luci-app-singbox/root/usr/libexec/rpcd/singbox" || { echo 'rpc score defaults must use one thread' >&2; exit 1; }
 if grep -q 'start_probe_instance\|cleanup_probe' "$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh"; then echo 'scoring must not spawn or kill probe instance' >&2; exit 1; fi
 grep -q 'service_instance_pid main' "$repo/luci-app-singbox/root/usr/libexec/singbox/control.sh" || { echo 'control must resolve main instance pid' >&2; exit 1; }
 grep -q 'service_instance_pid score_probe' "$repo/luci-app-singbox/root/usr/libexec/singbox/control.sh" || { echo 'control must resolve probe instance pid' >&2; exit 1; }

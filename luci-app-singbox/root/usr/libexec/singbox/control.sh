@@ -10,6 +10,8 @@ UCI=${SB_UCI:-uci}
 CORE=${SB_CORE:-/usr/bin/sing-box}
 INIT=${SB_INIT:-/etc/init.d/singbox}
 SCORE=${SB_SCORE:-/usr/libexec/singbox/score.sh}
+CURL=${SB_CURL:-curl}
+PROBE_API_FILE=${SB_PROBE_API_FILE:-$STATE/score-probe.api}
 CRON=${SB_CRON:-/etc/crontabs/root}
 MAX=10485760
 LOG_LINES=500
@@ -108,6 +110,83 @@ service_instance_pid() {
 running_pid() { service_instance_pid main; }
 probe_pid() { service_instance_pid score_probe; }
 running_id() { [ -f "$STATE/running" ] && cat "$STATE/running" || :; }
+probe_ready() {
+ pr_url=''; pr_secret=''
+ if [ -n "${SB_PROBE_API:-}" ]; then
+  pr_url=$SB_PROBE_API; pr_secret=${SB_PROBE_SECRET:-}
+ else
+  [ -f "$PROBE_API_FILE" ] && [ ! -L "$PROBE_API_FILE" ] || return 1
+  while IFS='=' read -r pr_key pr_value; do
+   case "$pr_key" in
+    url) pr_url=$pr_value;;
+    secret) pr_secret=$pr_value;;
+   esac
+  done < "$PROBE_API_FILE"
+ fi
+ case "$pr_url" in http://127.0.0.1:[0-9]*) :;; *) return 1;; esac
+ if [ -n "$pr_secret" ]; then
+  pr_body=$("$CURL" -fsS -m 2 -H "Authorization: Bearer $pr_secret" "$pr_url/version" 2>/dev/null) || return 1
+ else
+  pr_body=$("$CURL" -fsS -m 2 "$pr_url/version" 2>/dev/null) || return 1
+ fi
+ printf '%s' "$pr_body" | grep -q '"version"'
+}
+score_lock_pid() {
+ [ -d "$STATE/score.lock" ] || return 1
+ slp=$(cat "$STATE/score.lock/pid" 2>/dev/null || :)
+ case "$slp" in
+  ''|*[!0-9]*) rm -f "$STATE/score.lock/pid" 2>/dev/null || :; rmdir "$STATE/score.lock" 2>/dev/null || :; return 1;;
+ esac
+ if kill -0 "$slp" 2>/dev/null; then
+  printf '%s' "$slp"
+  return 0
+ fi
+ rm -f "$STATE/score.lock/pid" 2>/dev/null || :; rmdir "$STATE/score.lock" 2>/dev/null || :; return 1
+}
+stop_active_score() {
+ for saf in "$STATE"/score.active/single.*; do
+  [ -f "$saf" ] || continue
+  sap=${saf##*.}
+  case "$sap" in ''|*[!0-9]*) continue;; esac
+  kill -TERM "$sap" 2>/dev/null || :
+ done
+ if sas_pid=$(score_lock_pid); then
+  kill -TERM "$sas_pid" 2>/dev/null || :
+  si=0
+  while [ "$si" -lt 8 ]; do
+   score_lock_pid >/dev/null 2>&1 || break
+   sleep 1
+   si=$((si+1))
+  done
+  if sas_pid=$(score_lock_pid); then
+   kill -KILL "$sas_pid" 2>/dev/null || :
+   sleep 1
+   if score_lock_pid >/dev/null 2>&1; then return 1; fi
+  fi
+ fi
+ si=0
+ while [ "$si" -lt 8 ]; do
+  sa_any=0
+  for saf in "$STATE"/score.active/single.*; do
+   [ -f "$saf" ] || continue
+   sap=${saf##*.}
+   case "$sap" in ''|*[!0-9]*) rm -f "$saf" 2>/dev/null || :; continue;; esac
+   if kill -0 "$sap" 2>/dev/null; then sa_any=1; break; fi
+   rm -f "$saf" 2>/dev/null || :
+  done
+  [ "$sa_any" = 0 ] && return 0
+  si=$((si+1))
+  [ "$si" -lt 8 ] || break
+  sleep 1
+ done
+ for saf in "$STATE"/score.active/single.*; do
+  [ -f "$saf" ] || continue
+  sap=${saf##*.}
+  case "$sap" in ''|*[!0-9]*) :;; *) kill -KILL "$sap" 2>/dev/null || :;; esac
+  rm -f "$saf" 2>/dev/null || :
+ done
+ return 0
+}
 write_panels() {
  file=$CONFIGS/$1.json
  api_listen=''; api_port=''; api_tls=false; api_enabled=false; api_secret=''; index=0
@@ -183,7 +262,7 @@ ensure_selected() {
 }
 wait_running() {
  wr_i=0; wr_first=''; wr_stable=0
- while [ "$wr_i" -lt 15 ]; do
+ while [ "$wr_i" -lt 20 ]; do
   wr_pid=$(running_pid)
   if [ -n "$wr_pid" ]; then
    if [ -z "$wr_first" ]; then
@@ -192,7 +271,7 @@ wait_running() {
     return 1
    fi
    wr_stable=$((wr_stable+1))
-   [ "$wr_stable" -lt 4 ] || return 0
+   if [ "$wr_stable" -ge 4 ] && probe_ready; then return 0; fi
   elif [ -n "$wr_first" ]; then
    return 1
   fi
@@ -219,6 +298,7 @@ wait_stopped() {
  return 1
 }
 service_stop_wait() {
+ stop_active_score || return 1
  sw_pid=$(running_pid)
  sw_probe=$(probe_pid)
  "$INIT" stop >/dev/null 2>&1 || return 1
@@ -230,7 +310,22 @@ service_restart_wait() {
  wait_running
 }
 start_internal() {
- [ -z "$(running_pid)" ] || { ok '已经运行'; return; }
+ if [ -n "$(running_pid)" ]; then
+  if probe_ready; then ok '已经运行'; return; fi
+  rid=$(running_id)
+  if valid_id "$rid" && exists "$rid" && [ -f "$CONFIGS/$rid.json" ]; then id=$rid; else ensure_selected; fi
+  check_file "$CONFIGS/$id.json"
+  conflict && fail '检测到其他代理管理器或 sing-box 进程，请先手动处理冲突及旧规则'
+  sname=$(profile_label "$id")
+  log_client info "当前配置：$sname"
+  log_client info "修复测速实例"
+  service_restart_wait || fail '启动后进程未持续运行'
+  printf '%s\n' "$id" > "$STATE/running"
+  write_panels "$id"
+  log_client info "启动成功"
+  ok '已启动'
+  return
+ fi
  ensure_selected
  check_file "$CONFIGS/$id.json"
  conflict && fail '检测到其他代理管理器或 sing-box 进程，请先手动处理冲突及旧规则'

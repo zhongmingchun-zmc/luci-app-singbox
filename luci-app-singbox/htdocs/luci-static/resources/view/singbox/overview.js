@@ -1153,7 +1153,7 @@ return view.extend({
    const missing = !node.present;
    const st = this.scoreStatus || {};
    const canTrigger = Boolean(node.present && Number(st.enabled) === 1 && st.available);
-   const serverText = node.server + (node.port ? ':' + node.port : '');
+   const serverText = node.server + (node.port && String(node.port) !== '0' ? ':' + node.port : '');
    const nameCell = E('td', { 'class':'singbox-score-cell-name' }, [
     E('div', { 'class':'singbox-score-name-line' }, [
      E('span', { 'class':'singbox-score-name', title:node.name, style:'font-weight:600;' + (missing ? 'color:#6b7280' : '') }, node.name),
@@ -1246,7 +1246,7 @@ return view.extend({
    if (a.value == null && b.value == null) return a.index - b.index;
    if (a.value == null) return 1;
    if (b.value == null) return -1;
-   let cmp = (key === 'name' || key === 'type') ? String(a.value).localeCompare(String(b.value), 'zh-Hans-CN') : a.value - b.value;
+   let cmp = (key === 'name' || key === 'type' || key === 'config_name') ? String(a.value).localeCompare(String(b.value), 'zh-Hans-CN') : a.value - b.value;
    if (cmp === 0) return a.index - b.index;
    return dir * cmp;
   }).map(item => item.node);
@@ -1262,7 +1262,7 @@ return view.extend({
    ['最新测速延迟', buildCurrentDelayEl(node)],
    ['周期平均', node.avg == null ? '—' : Math.round(node.avg) + 'ms（' + (node.rounds || 0) + ' 轮样本）'],
    ['配置名称', node.config_name || '—'],
-   ['服务器', node.server + (node.port ? ':' + node.port : '')],
+   ['服务器', node.server + (node.port && String(node.port) !== '0' ? ':' + node.port : '')],
    ['别名数量', '×' + (node.aliases || 1)],
    ['测速时间', node.current_ts ? fmtEpoch(node.current_ts) : '—']
   ];

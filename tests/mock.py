@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from urllib.parse import unquote, urlsplit
 
 name = pathlib.Path(sys.argv[0]).name
@@ -19,6 +20,18 @@ def load():
 
 def save(value):
     db.write_text(json.dumps(value))
+
+def state_dir():
+    return pathlib.Path(os.environ.get('SB_STATE', str(root / 'state')))
+
+def write_probe_state():
+    state_dir().mkdir(parents=True, exist_ok=True)
+    (root / 'probe-pid').write_text('4343')
+    (state_dir() / 'score-probe.api').write_text('url=http://127.0.0.1:19090\nsecret=test-secret\n')
+
+def clear_probe_state():
+    (root / 'probe-pid').unlink(missing_ok=True)
+    (state_dir() / 'score-probe.api').unlink(missing_ok=True)
 
 if name == 'uci':
     args = [x for x in sys.argv[1:] if x != '-q']
@@ -69,8 +82,12 @@ elif name == 'jsonfilter':
             sys.exit(1)
         print(str(value).lower() if isinstance(value, bool) else value)
 elif name == 'ubus':
-    pid = (root / 'pid').read_text().strip() if (root / 'pid').exists() else ''
-    print(json.dumps({'singbox': {'instances': {'main': {'pid': int(pid)}}}} if pid else {'singbox': {'instances': {}}}))
+    instances = {}
+    if (root / 'pid').exists() and (root / 'pid').read_text().strip():
+        instances['main'] = {'pid': int((root / 'pid').read_text().strip())}
+    if (root / 'probe-pid').exists() and (root / 'probe-pid').read_text().strip():
+        instances['score_probe'] = {'pid': int((root / 'probe-pid').read_text().strip())}
+    print(json.dumps({'singbox': {'instances': instances}}))
 elif name == 'sing-box':
     if sys.argv[1] == 'version':
         print('sing-box version 1.14.10')
@@ -94,15 +111,28 @@ elif name == 'init':
         if (root / 'fail-next-restart').exists():
             (root / 'fail-next-restart').unlink()
             (root / 'pid').unlink(missing_ok=True)
+            clear_probe_state()
             sys.exit(1)
         if (root / 'delay-next-start').exists():
             (root / 'delay-next-start').unlink()
-            code = 'import pathlib,time; time.sleep(1); pathlib.Path(%r).write_text("4242")' % str(root / 'pid')
+            code = (
+                'import pathlib,time; time.sleep(1); '
+                'pathlib.Path(%r).write_text("4242"); '
+                'pathlib.Path(%r).write_text("4343"); '
+                'p=pathlib.Path(%r); p.parent.mkdir(parents=True,exist_ok=True); '
+                'p.write_text("url=http://127.0.0.1:19090\\nsecret=test-secret\\n")'
+            ) % (str(root / 'pid'), str(root / 'probe-pid'), str(state_dir() / 'score-probe.api'))
             subprocess.Popen([sys.executable, '-c', code], start_new_session=True)
         else:
             (root / 'pid').write_text('4242')
+            if (root / 'fail-next-probe').exists():
+                (root / 'fail-next-probe').unlink()
+                clear_probe_state()
+            else:
+                write_probe_state()
     elif action == 'stop':
         (root / 'pid').unlink(missing_ok=True)
+        clear_probe_state()
     elif action == 'enable':
         (root / 'enabled').touch()
     elif action == 'disable':
@@ -112,18 +142,37 @@ elif name == 'init':
 elif name == 'curl':
     args = sys.argv[1:]
     url = next((a for a in args if a.startswith('http://') or a.startswith('https://')), '')
+    headers = []
+    for i, arg in enumerate(args):
+        if arg in ('-H', '--header') and i + 1 < len(args):
+            headers.append(args[i + 1])
+
+    def emit(body, code, elapsed='0.050'):
+        if '-o' in args:
+            pathlib.Path(args[args.index('-o') + 1]).write_text(body)
+        elif '--output' in args:
+            pathlib.Path(args[args.index('--output') + 1]).write_text(body)
+        else:
+            sys.stdout.write(body)
+        if '-w' in args:
+            sys.stdout.write('\n%d %s' % (code, elapsed))
+        failed = any(a in ('-f', '--fail') for a in args)
+        sys.exit(22 if failed and code >= 400 else 0)
+
     if url:
         parsed = urlsplit(url)
         path = unquote(parsed.path)
+        if path == '/version':
+            if (root / 'probe-down').exists():
+                sys.exit(7)
+            expected = os.environ.get('MOCK_PROBE_SECRET', 'test-secret')
+            auth = next((h for h in headers if h.lower().startswith('authorization:')), '')
+            if expected and auth != f'Authorization: Bearer {expected}':
+                emit('{"message":"Unauthorized"}', 401)
+            emit('{"version":"sing-box 1.14.10","meta":true}', 200)
         if path == '/proxies':
             data = (root / 'clash' / 'proxies.json').read_text()
-            if '-o' in args:
-                pathlib.Path(args[args.index('-o') + 1]).write_text(data)
-            elif '--output' in args:
-                pathlib.Path(args[args.index('--output') + 1]).write_text(data)
-            else:
-                sys.stdout.write(data)
-            sys.exit(0)
+            emit(data, 200)
         group_probe = False
         delay_node = None
         if path.startswith('/proxies/') and path.endswith('/delay'):
@@ -134,6 +183,8 @@ elif name == 'curl':
                 delay_node = group[len('__sb_probe__'):]
                 group_probe = True
         if delay_node is not None:
+            if (root / 'probe-down').exists():
+                sys.exit(7)
             node = delay_node
             delays_file = root / 'clash' / 'delays.json'
             mapping = json.loads(delays_file.read_text()) if delays_file.exists() else {}
@@ -150,7 +201,16 @@ elif name == 'curl':
                 body, code, elapsed = '{"message":"Resource not found"}', 404, '0.07'
             else:
                 value = seq[idx % len(seq)] if isinstance(seq, list) and seq else seq
-                if isinstance(value, int):
+                if value == 'drop':
+                    sys.exit(7)
+                if value == 'auth':
+                    body, code, elapsed = '{"message":"Unauthorized"}', 401, '0.04'
+                elif value == 'slow':
+                    time.sleep(2)
+                    value = 100
+                    payload = {node: value} if group_probe else {'delay': value}
+                    body, code, elapsed = json.dumps(payload, separators=(',', ':')), 200, '0.100'
+                elif isinstance(value, int):
                     payload = {node: value} if group_probe else {'delay': value}
                     body, code, elapsed = json.dumps(payload, separators=(',', ':')), 200, f'{max(0.03, value / 1000):.3f}'
                 elif value == 'timeout':
@@ -164,13 +224,7 @@ elif name == 'curl':
                     body, code, elapsed = '{"message":"An error occurred in the delay test"}', 504, f'{timeout:.3f}'
                 else:
                     body, code, elapsed = '{"message":"An error occurred in the delay test"}', 503, '0.07'
-            if '-o' in args:
-                pathlib.Path(args[args.index('-o') + 1]).write_text(body)
-            else:
-                sys.stdout.write(body)
-            if '-w' in args:
-                sys.stdout.write('\n%d %s' % (code, elapsed))
-            sys.exit(0)
+            emit(body, code, elapsed)
     if (root / 'curl-fail').exists():
         sys.exit(22)
     out = args[args.index('--output') + 1] if '--output' in args else args[args.index('-o') + 1]

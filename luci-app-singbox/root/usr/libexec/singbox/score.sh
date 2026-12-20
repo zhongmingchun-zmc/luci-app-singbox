@@ -1,0 +1,1174 @@
+#!/bin/sh
+# Node scoring: probe unique servers through an isolated sing-box instance and keep local history.
+set -u
+umask 077
+BASE=${SB_BASE:-/etc/singbox}
+CONFIGS=$BASE/configs
+STATE=${SB_STATE:-/var/run/singbox}
+SCORE_DIR=${SB_SCORE_DIR:-$BASE/score}
+HIST_DIR=$SCORE_DIR/history
+NODES=$SCORE_DIR/nodes.tsv
+META=$SCORE_DIR/meta.tsv
+META_SIG=$SCORE_DIR/meta.sig
+RUNTIME=$STATE/score.json
+LOCK=$STATE/score.lock
+STORE_LOCK=$STATE/score.store.lock
+ACTIVE_DIR=$STATE/score.active
+LIVE_DIR=$STATE/score.live
+UCI=${SB_UCI:-uci}
+CRON=${SB_CRON:-/etc/crontabs/root}
+CURL=${SB_CURL:-curl}
+PROBE_API_FILE=${SB_PROBE_API_FILE:-$STATE/score-probe.api}
+ACTION=${1:-}
+shift || :
+
+DEFAULT_URL='https://www.gstatic.com/generate_204'
+DEFAULT_TIMEOUT=2000
+DEFAULT_INTERVAL_SEC=60
+DEFAULT_THREADS=1
+RETENTION_DAYS=30
+PROBES=3
+RANGE_DEFAULT=86400
+
+OWN_LOCK=0
+STORE_LOCKED=0
+CTL_LOCKED=0
+ROUND_ACTIVE=0
+ROUND_STARTED=0
+ROUND_TOTAL=0
+TMP_RUN=''
+CHILD_PIDS=''
+PROBE_API_BASE=${SB_PROBE_API:-}
+PROBE_API_SECRET=${SB_PROBE_SECRET:-}
+
+json_quote() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\r/\\r/g; s/\t/\\t/g' | tr -d '\n'; }
+now_epoch() { if [ -n "${SB_NOW:-}" ]; then printf '%s' "$SB_NOW"; else date +%s; fi; }
+ok() { printf '{"ok":true,"message":"%s"}\n' "$(json_quote "$1")"; }
+fail() { printf '{"ok":false,"error":"%s"}\n' "$(json_quote "$1")"; exit 1; }
+
+profile_name() {
+ pn=''
+ [ -n "${1:-}" ] && pn=$("$UCI" -q get "singbox.$1.name" 2>/dev/null || :)
+ [ -n "$pn" ] || pn=${1:-}
+ printf '%s' "$pn"
+}
+
+tsv_safe() {
+ printf '%s' "$1" | awk 'BEGIN { ORS="" } {
+  gsub(/\r/, " "); gsub(/\t/, " ");
+  if (NR > 1) printf " ";
+  printf "%s", $0
+ }'
+}
+
+json_tsv_escape() {
+ printf '%s' "$1" | awk 'BEGIN { ORS="" } {
+  gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\r/, "\\r"); gsub(/\t/, "\\t");
+  if (NR > 1) printf "\\n";
+  printf "%s", $0
+ }'
+}
+
+valid_url() {
+ case "$1" in http://?*|https://?*) ;; *) return 1;; esac
+ [ ${#1} -le 512 ] || return 1
+ ! printf '%s' "$1" | LC_ALL=C grep -q '[[:space:][:cntrl:]]' || return 1
+ host=${1#*://}; host=${host%%[/?#]*}
+ [ -n "$host" ]
+}
+valid_bool() { [ "$1" = 0 ] || [ "$1" = 1 ]; }
+valid_timeout() { case "$1" in ''|*[!0-9]*) return 1;; esac; [ "$1" -ge 500 ] && [ "$1" -le 30000 ]; }
+valid_interval() { case "$1" in 15|30|60|300|600|900|1800|3600) return 0;; *) return 1;; esac; }
+valid_threads() { case "$1" in 1|2|3|4) return 0;; *) return 1;; esac; }
+
+sget() { "$UCI" -q get "singbox.score.$1" 2>/dev/null || :; }
+score_enabled() { case "$(sget enabled)" in 0) printf '0';; *) printf '1';; esac; }
+score_url() { v=$(sget url); valid_url "$v" || v=$DEFAULT_URL; printf '%s' "$v"; }
+score_timeout() { v=$(sget timeout_ms); valid_timeout "$v" || v=$DEFAULT_TIMEOUT; printf '%s' "$v"; }
+score_interval_sec() {
+ v=$(sget interval_sec)
+ if valid_interval "$v"; then printf '%s' "$v"; return; fi
+ m=$(sget interval_min)
+ case "$m" in
+  1) v=60;;
+  5) v=300;;
+  10) v=600;;
+  15) v=900;;
+  30) v=1800;;
+  60) v=3600;;
+  *) v=$DEFAULT_INTERVAL_SEC;;
+ esac
+ printf '%s' "$v"
+}
+score_threads() { v=$(sget threads); valid_threads "$v" || v=$DEFAULT_THREADS; printf '%s' "$v"; }
+
+ensure_dirs() {
+ mkdir -p "$SCORE_DIR" "$HIST_DIR" "$STATE" "$ACTIVE_DIR" "$LIVE_DIR" 2>/dev/null || :
+ chmod 700 "$SCORE_DIR" "$HIST_DIR" "$ACTIVE_DIR" "$LIVE_DIR" 2>/dev/null || :
+}
+
+running_pid() {
+ ubus -S call service list '{"name":"singbox"}' 2>/dev/null |
+  jsonfilter -e '@.singbox.instances.main.pid' 2>/dev/null | head -n 1
+}
+running_id() {
+ if [ -f "$STATE/running" ]; then cat "$STATE/running"
+ else "$UCI" -q get singbox.main.active_config 2>/dev/null || :
+ fi
+}
+
+clash_controller() {
+ ctr=''
+ if [ -f "$STATE/panels" ] && [ ! -L "$STATE/panels" ]; then
+  ctr=$(jsonfilter -i "$STATE/panels" -e '@.clash_controller' 2>/dev/null || :)
+ fi
+ if [ -z "$ctr" ]; then
+  rid=$(running_id)
+  if [ -n "$rid" ] && [ -f "$CONFIGS/$rid.json" ]; then
+   ctr=$(jsonfilter -i "$CONFIGS/$rid.json" -e '@.experimental.clash_api.external_controller' 2>/dev/null || :)
+  fi
+ fi
+ printf '%s' "$ctr"
+}
+
+clash_secret() {
+ sec=''
+ if [ -f "$STATE/panels" ] && [ ! -L "$STATE/panels" ]; then
+  sec=$(jsonfilter -i "$STATE/panels" -e '@.clash_secret' 2>/dev/null || :)
+ fi
+ if [ -z "$sec" ]; then
+  rid=$(running_id)
+  if [ -n "$rid" ] && [ -f "$CONFIGS/$rid.json" ]; then
+   sec=$(jsonfilter -i "$CONFIGS/$rid.json" -e '@.experimental.clash_api.secret' 2>/dev/null || :)
+  fi
+ fi
+ printf '%s' "$sec"
+}
+
+clash_base() {
+ ctr=$(clash_controller)
+ [ -n "$ctr" ] || return 1
+ case "$ctr" in
+  \[*\]:*) host=${ctr%:*}; port=${ctr##*:};;
+  *:*) host=${ctr%:*}; port=${ctr##*:};;
+  *) return 1;;
+ esac
+ case "$host" in ''|0.0.0.0|::|'[::]') host=127.0.0.1;; esac
+ case "$port" in ''|*[!0-9]*) return 1;; esac
+ printf 'http://%s:%s' "$host" "$port"
+}
+
+api_curl() {
+ if [ -n "${API_SECRET:-}" ]; then
+  "$CURL" -H "Authorization: Bearer $API_SECRET" "$@"
+ else
+  "$CURL" "$@"
+ fi
+}
+
+probe_curl() {
+ if [ -n "${PROBE_API_SECRET:-}" ]; then
+  "$CURL" -H "Authorization: Bearer $PROBE_API_SECRET" "$@"
+ else
+  "$CURL" "$@"
+ fi
+}
+
+probe_health() {
+ [ -n "$PROBE_API_BASE" ] || return 1
+ ph_body=$(probe_curl -fsS -m 2 "$PROBE_API_BASE/version" 2>/dev/null) || return 1
+ printf '%s' "$ph_body" | grep -q '"version"' || return 1
+ return 0
+}
+
+load_probe_api() {
+ if [ -n "${SB_PROBE_API:-}" ]; then
+  PROBE_API_BASE=$SB_PROBE_API
+  PROBE_API_SECRET=${SB_PROBE_SECRET:-}
+  probe_health && return 0
+  PROBE_API_BASE=''; PROBE_API_SECRET=''
+  return 1
+ fi
+ [ -f "$PROBE_API_FILE" ] && [ ! -L "$PROBE_API_FILE" ] || return 1
+ PROBE_API_BASE=''; PROBE_API_SECRET=''
+ while IFS='=' read -r lp_key lp_value; do
+  case "$lp_key" in
+   url) PROBE_API_BASE=$lp_value;;
+   secret) PROBE_API_SECRET=$lp_value;;
+  esac
+ done < "$PROBE_API_FILE"
+ case "$PROBE_API_BASE" in
+  http://127.0.0.1:[0-9]*)
+   probe_health && return 0
+   PROBE_API_BASE=''; PROBE_API_SECRET=''
+   return 1;;
+  *) PROBE_API_BASE=''; PROBE_API_SECRET=''; return 1;;
+ esac
+}
+
+file_sig() {
+ s=$(stat -c '%Y:%s' "$1" 2>/dev/null) || s=$(stat -f '%m:%z' "$1" 2>/dev/null) || s=$(wc -c < "$1" 2>/dev/null || :)
+ printf '%s' "$s"
+}
+
+epoch_date() {
+ date -d "@$1" '+%Y-%m-%d' 2>/dev/null || date -r "$1" '+%Y-%m-%d' 2>/dev/null || date '+%Y-%m-%d'
+}
+
+urlencode() {
+ printf '%s' "$1" | hexdump -v -e '/1 "%02X"' 2>/dev/null | sed 's/../%&/g'
+}
+
+last_round_ts() {
+ last=''
+ for f in "$HIST_DIR"/20*.tsv; do
+  [ -f "$f" ] && last=$f
+ done
+ [ -n "$last" ] || { printf '0'; return; }
+ tail -n 1 "$last" 2>/dev/null | cut -f1 | tr -dc '0-9'
+}
+
+write_state() {
+ ws_r=${1:-0}; ws_s=${2:-0}; ws_f=${3:-0}; ws_d=${4:-0}; ws_t=${5:-0}; ws_e=${6:-}
+ case "$ws_r$ws_s$ws_f$ws_d$ws_t" in *[!0-9]*) return 1;; esac
+ mkdir -p "$STATE" 2>/dev/null || :
+ tmp=$(mktemp "$STATE/.score-state.XXXXXX" 2>/dev/null) || return 1
+ if printf '{"running":%s,"started_at":%s,"finished_at":%s,"done":%s,"total":%s,"error":"%s"}\n' \
+  "$ws_r" "$ws_s" "$ws_f" "$ws_d" "$ws_t" "$(json_quote "$ws_e")" > "$tmp" 2>/dev/null && mv -f "$tmp" "$RUNTIME" 2>/dev/null; then
+  return 0
+ fi
+ rm -f "$tmp" 2>/dev/null || :
+ return 1
+}
+
+lock_busy() {
+ [ -d "$LOCK" ] || return 1
+ lp=$(cat "$LOCK/pid" 2>/dev/null || :)
+ case "$lp" in
+  ''|*[!0-9]*) rm -f "$LOCK/pid" 2>/dev/null || :; rmdir "$LOCK" 2>/dev/null || :; return 1;;
+ esac
+ kill -0 "$lp" 2>/dev/null && return 0
+ rm -f "$LOCK/pid" 2>/dev/null || :; rmdir "$LOCK" 2>/dev/null || :; return 1
+}
+
+acquire_lock() {
+ mkdir -p "$STATE" 2>/dev/null || :
+ if mkdir "$LOCK" 2>/dev/null; then
+  printf '%s\n' "$$" > "$LOCK/pid"
+  OWN_LOCK=1
+  return 0
+ fi
+ lock_busy && return 1
+ mkdir "$LOCK" 2>/dev/null || return 1
+ printf '%s\n' "$$" > "$LOCK/pid"
+ OWN_LOCK=1
+ return 0
+}
+
+release_lock() {
+ if [ "$OWN_LOCK" = 1 ]; then
+  rm -f "$LOCK/pid" 2>/dev/null || :
+  rmdir "$LOCK" 2>/dev/null || :
+  OWN_LOCK=0
+ fi
+}
+
+acquire_store_lock() {
+ mkdir -p "$STATE" 2>/dev/null || :
+ sl_i=0
+ while [ "$sl_i" -lt 6 ]; do
+  if mkdir "$STORE_LOCK" 2>/dev/null; then
+   printf '%s\n' "$$" > "$STORE_LOCK/pid"
+   STORE_LOCKED=1
+   return 0
+  fi
+  sl_pid=$(cat "$STORE_LOCK/pid" 2>/dev/null || :)
+  case "$sl_pid" in
+   ''|*[!0-9]*) rm -f "$STORE_LOCK/pid" 2>/dev/null || :; rmdir "$STORE_LOCK" 2>/dev/null || :; continue;;
+  esac
+  if ! kill -0 "$sl_pid" 2>/dev/null; then
+   rm -f "$STORE_LOCK/pid" 2>/dev/null || :; rmdir "$STORE_LOCK" 2>/dev/null || :; continue
+  fi
+  sleep 1
+  sl_i=$((sl_i + 1))
+ done
+ return 1
+}
+
+release_store_lock() {
+ if [ "$STORE_LOCKED" = 1 ]; then
+  rm -f "$STORE_LOCK/pid" 2>/dev/null || :
+  rmdir "$STORE_LOCK" 2>/dev/null || :
+  STORE_LOCKED=0
+ fi
+}
+
+acquire_ctl_lock() {
+ mkdir -p "$STATE" 2>/dev/null || :
+ if mkdir "$STATE/lock" 2>/dev/null; then CTL_LOCKED=1; return 0; fi
+ return 1
+}
+release_ctl_lock() {
+ if [ "$CTL_LOCKED" = 1 ]; then rmdir "$STATE/lock" 2>/dev/null || :; CTL_LOCKED=0; fi
+}
+
+cleanup_round_runtime() {
+ rm -f "$ACTIVE_DIR"/round.* "$LIVE_DIR"/round.* 2>/dev/null || :
+}
+
+cleanup_run() {
+ if [ -n "$CHILD_PIDS" ]; then
+  for cp in $CHILD_PIDS; do kill "$cp" 2>/dev/null || :; done
+  CHILD_PIDS=''
+ fi
+ if [ -n "$TMP_RUN" ]; then
+  rm -f "$TMP_RUN"/* 2>/dev/null || :
+  rmdir "$TMP_RUN" 2>/dev/null || :
+  TMP_RUN=''
+ fi
+ if [ "$ROUND_ACTIVE" = 1 ]; then
+  cleanup_round_runtime
+  write_state 0 "$ROUND_STARTED" "$(now_epoch)" 0 "$ROUND_TOTAL" '测速中断'
+  ROUND_ACTIVE=0
+ fi
+ release_store_lock
+ release_lock
+}
+
+on_signal() {
+ trap '' HUP INT TERM
+ cleanup_run
+ exit 1
+}
+
+install_run_traps() {
+ trap cleanup_run EXIT
+ trap on_signal HUP INT TERM
+}
+
+prune_runtime_files() {
+ pr_now=$(date +%s)
+ for af in "$ACTIVE_DIR"/single.*; do
+  [ -f "$af" ] || continue
+  ap=${af##*.}
+  case "$ap" in ''|*[!0-9]*) rm -f "$af" 2>/dev/null || :; continue;; esac
+  kill -0 "$ap" 2>/dev/null || rm -f "$af" 2>/dev/null || :
+ done
+ if ! lock_busy; then
+  for rf in "$ACTIVE_DIR"/round.* "$LIVE_DIR"/round.*; do
+   [ -f "$rf" ] || continue
+   rm_ts=$(stat -c '%Y' "$rf" 2>/dev/null) || rm_ts=$(stat -f '%m' "$rf" 2>/dev/null) || rm_ts=$pr_now
+   case "$rm_ts" in ''|*[!0-9]*) rm_ts=$pr_now;; esac
+   [ $((pr_now - rm_ts)) -lt 5 ] || rm -f "$rf" 2>/dev/null || :
+  done
+ fi
+ for lf in "$LIVE_DIR"/single.*; do
+  [ -f "$lf" ] || continue
+  lp=${lf##*.}
+  case "$lp" in ''|*[!0-9]*) rm -f "$lf" 2>/dev/null || :; continue;; esac
+  kill -0 "$lp" 2>/dev/null && continue
+  lm=$(stat -c '%Y' "$lf" 2>/dev/null) || lm=$(stat -f '%m' "$lf" 2>/dev/null) || lm=$pr_now
+  case "$lm" in ''|*[!0-9]*) lm=$pr_now;; esac
+  [ $((pr_now - lm)) -lt 5 ] || rm -f "$lf" 2>/dev/null || :
+ done
+}
+
+write_cron() {
+ wc_enabled=$(score_enabled); wc_sec=$(score_interval_sec)
+ tmp=$(mktemp "${CRON}.XXXXXX") || return 1
+ if [ -f "$CRON" ]; then
+  sed '/# singbox-score-managed$/d' "$CRON" > "$tmp" || return 1
+ else
+  : > "$tmp"
+ fi
+ if [ "$wc_enabled" = 1 ]; then
+  case "$wc_sec" in
+   15)
+    printf '* * * * * /usr/libexec/singbox/score.sh scheduled >/dev/null 2>&1 # singbox-score-managed\n' >> "$tmp"
+    for wc_off in 15 30 45; do
+     printf '* * * * * sleep %s; /usr/libexec/singbox/score.sh scheduled >/dev/null 2>&1 # singbox-score-managed\n' "$wc_off" >> "$tmp"
+    done;;
+   30)
+    printf '* * * * * /usr/libexec/singbox/score.sh scheduled >/dev/null 2>&1 # singbox-score-managed\n' >> "$tmp"
+    printf '* * * * * sleep 30; /usr/libexec/singbox/score.sh scheduled >/dev/null 2>&1 # singbox-score-managed\n' >> "$tmp";;
+   60) wc_expr='* * * * *';;
+   300) wc_expr='*/5 * * * *';;
+   600) wc_expr='*/10 * * * *';;
+   900) wc_expr='*/15 * * * *';;
+   1800) wc_expr='*/30 * * * *';;
+   3600) wc_expr='0 * * * *';;
+   *) wc_expr='* * * * *';;
+  esac
+  case "$wc_sec" in
+   15|30) :;;
+   *) printf '%s /usr/libexec/singbox/score.sh scheduled >/dev/null 2>&1 # singbox-score-managed\n' "$wc_expr" >> "$tmp";;
+  esac
+ fi
+ chmod 600 "$tmp" 2>/dev/null || :
+ mv -f "$tmp" "$CRON" || return 1
+ /etc/init.d/cron reload >/dev/null 2>&1 || :
+ return 0
+}
+
+cmd_init() {
+ ensure_dirs
+ acquire_ctl_lock || :
+ "$UCI" -q get singbox.score >/dev/null 2>&1 || "$UCI" set singbox.score=score 2>/dev/null || :
+ [ -n "$(sget enabled)" ] || "$UCI" set singbox.score.enabled=0 2>/dev/null || :
+ if [ ! -f "$SCORE_DIR/.master-default-off" ]; then
+  "$UCI" set singbox.score.enabled=0 2>/dev/null || :
+  : > "$SCORE_DIR/.master-default-off" 2>/dev/null || :
+  chmod 600 "$SCORE_DIR/.master-default-off" 2>/dev/null || :
+ fi
+ [ -n "$(sget url)" ] || "$UCI" set "singbox.score.url=$DEFAULT_URL" 2>/dev/null || :
+ [ -n "$(sget timeout_ms)" ] || "$UCI" set singbox.score.timeout_ms=$DEFAULT_TIMEOUT 2>/dev/null || :
+ if ! valid_interval "$(sget interval_sec)"; then
+  iv=$DEFAULT_INTERVAL_SEC
+  case "$(sget interval_min)" in
+   1) iv=60;;
+   5) iv=300;;
+   10) iv=600;;
+   15) iv=900;;
+   30) iv=1800;;
+   60) iv=3600;;
+  esac
+  "$UCI" set singbox.score.interval_sec=$iv 2>/dev/null || :
+ fi
+ if [ ! -f "$SCORE_DIR/.threads-default-1" ]; then
+  [ "$(sget threads)" = 2 ] && "$UCI" set singbox.score.threads=1 2>/dev/null || :
+  : > "$SCORE_DIR/.threads-default-1" 2>/dev/null || :
+  chmod 600 "$SCORE_DIR/.threads-default-1" 2>/dev/null || :
+ fi
+ [ -n "$(sget threads)" ] || "$UCI" set singbox.score.threads=$DEFAULT_THREADS 2>/dev/null || :
+ "$UCI" commit singbox >/dev/null 2>&1 || :
+ chmod 600 /etc/config/singbox 2>/dev/null || :
+ write_cron || :
+ release_ctl_lock
+}
+
+emit_meta() {
+ em_out=$1; em_tag=$2; em_srv=$3; em_port=$4; em_uid=$5; em_type=$6
+ em_name=$(json_tsv_escape "$em_tag")
+ em_srv=$(tsv_safe "$em_srv")
+ em_port=$(tsv_safe "$em_port")
+ em_uid=$(tsv_safe "$em_uid")
+ em_type=$(tsv_safe "$em_type")
+ em_probe=$(urlencode "$em_tag")
+ printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$em_name" "$em_srv" "$em_port" "$em_uid" "$em_type" "$em_probe" >> "$em_out"
+}
+
+build_meta() {
+ rid=$(running_id)
+ [ -n "$rid" ] || return 1
+ cfg=$CONFIGS/$rid.json
+ [ -f "$cfg" ] && [ ! -L "$cfg" ] || return 1
+ sig="v3:$(file_sig "$cfg")"
+ old=$(cat "$META_SIG" 2>/dev/null || :)
+ if [ -f "$META" ] && [ "$old" = "$sig" ]; then return 0; fi
+ tmp="$SCORE_DIR/.meta.$$"
+ : > "$tmp" || return 1
+ i=0
+ while [ "$i" -lt 1000 ]; do
+  tag=$(jsonfilter -i "$cfg" -e "@.outbounds[$i].tag" 2>/dev/null) || break
+  [ -n "$tag" ] || break
+  typ=$(jsonfilter -i "$cfg" -e "@.outbounds[$i].type" 2>/dev/null || :)
+  case "$typ" in
+   ''|selector|urltest|direct|block|dns) i=$((i+1)); continue;;
+  esac
+  srv=$(jsonfilter -i "$cfg" -e "@.outbounds[$i].server" 2>/dev/null || :)
+  port=$(jsonfilter -i "$cfg" -e "@.outbounds[$i].server_port" 2>/dev/null || :)
+  if [ -n "$srv" ] && [ -n "$port" ]; then
+   uid=$(jsonfilter -i "$cfg" -e "@.outbounds[$i].uuid" 2>/dev/null || :)
+   [ -n "$uid" ] || uid=$(jsonfilter -i "$cfg" -e "@.outbounds[$i].password" 2>/dev/null || :)
+   [ -n "$uid" ] || uid=$(jsonfilter -i "$cfg" -e "@.outbounds[$i].peer_public_key" 2>/dev/null || :)
+   [ -n "$uid" ] || uid=$(jsonfilter -i "$cfg" -e "@.outbounds[$i].auth_str" 2>/dev/null || :)
+   [ -n "$uid" ] || uid=$(jsonfilter -i "$cfg" -e "@.outbounds[$i].username" 2>/dev/null || :)
+   [ -n "$uid" ] || uid="$typ:$srv:$port"
+   emit_meta "$tmp" "$tag" "$srv" "$port" "$uid" "$typ"
+  fi
+  i=$((i+1))
+ done
+ j=0
+ while [ "$j" -lt 256 ]; do
+  tag=$(jsonfilter -i "$cfg" -e "@.endpoints[$j].tag" 2>/dev/null) || break
+  [ -n "$tag" ] || break
+  typ=$(jsonfilter -i "$cfg" -e "@.endpoints[$j].type" 2>/dev/null || :)
+  case "$typ" in
+   ''|direct|block|dns) j=$((j+1)); continue;;
+  esac
+  srv=$(jsonfilter -i "$cfg" -e "@.endpoints[$j].peers[0].address" 2>/dev/null || :)
+  [ -n "$srv" ] || srv=$(jsonfilter -i "$cfg" -e "@.endpoints[$j].server" 2>/dev/null || :)
+  [ -n "$srv" ] || srv=$tag
+  port=$(jsonfilter -i "$cfg" -e "@.endpoints[$j].peers[0].port" 2>/dev/null || :)
+  [ -n "$port" ] || port=$(jsonfilter -i "$cfg" -e "@.endpoints[$j].server_port" 2>/dev/null || :)
+  [ -n "$port" ] || port=0
+  uid=$(jsonfilter -i "$cfg" -e "@.endpoints[$j].peers[0].public_key" 2>/dev/null || :)
+  [ -n "$uid" ] || uid=$(jsonfilter -i "$cfg" -e "@.endpoints[$j].public_key" 2>/dev/null || :)
+  [ -n "$uid" ] || uid="$typ:$srv:$port"
+  emit_meta "$tmp" "$tag" "$srv" "$port" "$uid" "$typ"
+  j=$((j+1))
+ done
+ mv -f "$tmp" "$META" || return 1
+ printf '%s\n' "$sig" > "$META_SIG"
+ return 0
+}
+
+proxy_has_name() {
+ grep -Fq "\"$1\":" "$PROXIES_FILE" 2>/dev/null
+}
+
+refresh_nodes() {
+ acquire_store_lock || return 1
+ refresh_nodes_inner "$@"
+ rn_rc=$?
+ release_store_lock
+ return "$rn_rc"
+}
+
+refresh_nodes_inner() {
+ PROXIES_FILE=$1
+ rn_tmp=$2
+ rn_cid=$(running_id)
+ [ -n "$rn_cid" ] || return 1
+ rn_cname=$(tsv_safe "$(profile_name "$rn_cid")")
+ for hf in "$HIST_DIR"/20*.tsv; do
+  [ -f "$hf" ] || continue
+  if awk -F '\t' 'NF < 7 { found = 1; exit } END { exit !found }' "$hf"; then
+   awk -F '\t' -v cid="$rn_cid" 'BEGIN { OFS = "\t" } NF >= 7 { print; next } NF >= 6 { print $1, $2, $3, $4, $5, $6, cid }' "$hf" > "$rn_tmp/hist.mig" || return 1
+   mv -f "$rn_tmp/hist.mig" "$hf" || return 1
+  fi
+ done
+ build_meta || return 1
+ [ -f "$NODES" ] || : > "$NODES"
+ : > "$rn_tmp/cand.tsv"
+ while IFS="$(printf '\t')" read -r m_name m_srv m_port m_uid m_type m_probe; do
+  [ -n "$m_name" ] && [ -n "$m_srv" ] || continue
+  if proxy_has_name "$m_name"; then
+   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$m_name" "$m_srv" "$m_port" "$m_uid" "$m_type" "$m_probe" >> "$rn_tmp/cand.tsv"
+  fi
+ done < "$META"
+ {
+  printf 'OLD\n'
+  cat "$NODES"
+  printf 'CAND\n'
+  cat "$rn_tmp/cand.tsv"
+ } > "$rn_tmp/sync.in"
+ awk -F '\t' -v now="$(now_epoch)" -v outnodes="$rn_tmp/nodes.new" -v outpresent="$rn_tmp/present.tsv" -v cur_cid="$rn_cid" -v cur_cname="$rn_cname" '
+  function jesc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/\r/, "\\r", s); gsub(/\t/, "\\t", s); return s }
+  $0 == "OLD" { mode = 1; next }
+  $0 == "CAND" { mode = 2; next }
+  NF == 0 { next }
+  mode == 1 {
+   old_n++
+   if (NF >= 12) {
+    o_key[old_n] = $1; o_uuid[old_n] = $2; o_srv[old_n] = $3; o_port[old_n] = $4
+    o_name[old_n] = $5; o_alias[old_n] = $6; o_seen[old_n] = $8; o_type[old_n] = $9
+    o_cid[old_n] = $10; o_cname[old_n] = $11; o_probe[old_n] = $12
+   } else {
+    o_key[old_n] = jesc($1); o_uuid[old_n] = jesc($2); o_srv[old_n] = $3; o_port[old_n] = $4
+    o_name[old_n] = jesc($5); o_alias[old_n] = $6; o_seen[old_n] = $8; o_type[old_n] = jesc($9)
+    o_cid[old_n] = cur_cid; o_cname[old_n] = cur_cname; o_probe[old_n] = ""
+   }
+   if (o_cid[old_n] == "") o_cid[old_n] = cur_cid
+   if (o_cname[old_n] == "") o_cname[old_n] = cur_cname
+   old_key = o_cid[old_n] SUBSEP o_srv[old_n]
+   if (!(old_key in old_by_key)) old_by_key[old_key] = old_n
+   next
+  }
+  mode == 2 {
+   srv = $2
+   if (srv == "") next
+   if (!(srv in seen)) {
+    order[++m] = srv; seen[srv] = 1
+    c_name[srv] = $1; c_port[srv] = $3; c_uuid[srv] = jesc($4); c_type[srv] = jesc($5); c_probe[srv] = $6
+   }
+   cnt[srv]++
+  }
+  END {
+   for (i = 1; i <= old_n; i++) {
+    if (o_cid[i] == cur_cid && (o_srv[i] in seen)) continue
+    key_used[o_key[i]] = 1
+   }
+   for (i = 1; i <= m; i++) {
+    srv = order[i]; alias = cnt[srv] + 0
+    if (alias <= 0) alias = 1
+    old_key = cur_cid SUBSEP srv
+    if (old_key in old_by_key) {
+     key = o_key[old_by_key[old_key]]
+    } else {
+     uuid = c_uuid[srv]; key = uuid
+     if (key in key_used) key = uuid "@" srv
+     if (key in key_used) key = uuid "#" srv
+     if (key in key_used) {
+      base = key; suffix = 2
+      while (key in key_used) { key = base "#" suffix; suffix++ }
+     }
+    }
+    key_used[key] = 1
+    printf "%s\t%s\t%s\t%s\t%s\t%s\t1\t%s\t%s\t%s\t%s\t%s\n", key, c_uuid[srv], srv, c_port[srv], c_name[srv], alias, now, c_type[srv], cur_cid, cur_cname, c_probe[srv] > outnodes
+    printf "%s\t%s\t%s\t%s\t%s\t%s\n", key, c_uuid[srv], srv, c_name[srv], alias, c_probe[srv] > outpresent
+   }
+   for (i = 1; i <= old_n; i++) {
+    if (o_cid[i] == cur_cid && (o_srv[i] in seen)) continue
+    printf "%s\t%s\t%s\t%s\t%s\t%s\t0\t%s\t%s\t%s\t%s\t%s\n", o_key[i], o_uuid[i], o_srv[i], o_port[i], o_name[i], o_alias[i], o_seen[i], o_type[i], o_cid[i], o_cname[i], o_probe[i] > outnodes
+   }
+   close(outnodes); close(outpresent)
+  }' "$rn_tmp/sync.in" || return 1
+ mv -f "$rn_tmp/nodes.new" "$NODES" || return 1
+ return 0
+}
+
+fetch_proxies() {
+ fp_out=$1
+ api_curl -sS -m 5 "$API_BASE/proxies" -o "$fp_out" 2>/dev/null || return 1
+ [ -s "$fp_out" ] || return 1
+ grep -q '"proxies"' "$fp_out" 2>/dev/null || return 1
+ return 0
+}
+
+probe_node() {
+ p_server=$1; p_key=$2
+ p_group="__sb_probe__$p_key"
+ p_ok=0; p_ff=0; p_to=0; p_delays=''
+ p_i=1
+ while [ "$p_i" -le "$PROBES" ]; do
+  if [ -n "${PROBE_STOP_FILE:-}" ] && [ -f "$PROBE_STOP_FILE" ]; then
+   return 3
+  fi
+  raw=$(probe_curl -sS -m "$CURL_MAX" -G --data-urlencode "url=$TEST_URL" --data-urlencode "timeout=$TEST_TIMEOUT" -w '\n%{http_code} %{time_total}' "$PROBE_API_BASE/group/$p_group/delay" 2>/dev/null) || raw=''
+  p_meta=$(printf '%s\n' "$raw" | tail -n 1)
+  p_body=$(printf '%s\n' "$raw" | sed '$d')
+  p_code=${p_meta%% *}
+  p_el=${p_meta##* }
+  case "$p_code" in ''|000|*[!0-9]*) p_code=000;; esac
+  case "$p_code" in
+   200)
+    p_delay=$(printf '%s' "$p_body" | sed -n 's/.*:[[:space:]]*\([0-9][0-9]*\)[[:space:]]*}[[:space:]]*$/\1/p')
+    if [ -n "$p_delay" ] && [ "$p_delay" -gt 0 ] 2>/dev/null; then
+     p_ok=$((p_ok + 1))
+     p_delays="$p_delays $p_delay"
+    else
+     p_ff=$((p_ff + 1))
+    fi;;
+   503|504)
+    case "$p_el" in ''|*[!0-9.]*) p_el=0;; esac
+    if awk -v t="$p_el" -v ms="$TEST_TIMEOUT" 'BEGIN { exit !(t * 1000 >= ms * 0.7) }'; then
+     p_to=$((p_to + 1))
+    else
+     p_ff=$((p_ff + 1))
+    fi;;
+   *)
+    return 2;;
+  esac
+  p_i=$((p_i + 1))
+ done
+ if [ "$p_ok" -gt 0 ]; then
+  p_median=$(printf '%s\n' $p_delays | sort -n | awk '{ a[NR] = $1 } END { if (NR % 2 == 1) print a[(NR + 1) / 2]; else printf "%d", (a[NR / 2] + a[NR / 2 + 1]) / 2 + 0.5 }')
+ else
+  p_median='-'
+ fi
+ printf '%s\t%s\t%s\t%s\t%s\n' "$p_server" "$p_ok" "$p_median" "$p_ff" "$p_to"
+}
+
+prune_history() {
+ ph_cutoff=$(epoch_date "$(( $(now_epoch) - RETENTION_DAYS * 86400 ))")
+ for f in "$HIST_DIR"/20*.tsv; do
+  [ -f "$f" ] || continue
+  base=${f##*/}
+  d=${base%.tsv}
+  case "$d" in 20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]) :;; *) continue;; esac
+  if awk -v d="$d" -v c="$ph_cutoff" 'BEGIN { exit !(d < c) }'; then rm -f "$f"; fi
+ done
+}
+
+fail_round() {
+ cleanup_round_runtime
+ write_state 0 "${ROUND_STARTED:-0}" "$(now_epoch)" 0 "${ROUND_TOTAL:-0}" "$1"
+ ROUND_ACTIVE=0
+ fail "$1"
+}
+
+run_round() {
+ rr_mode=${1:-manual}
+ ensure_dirs
+ if ! acquire_lock; then
+  [ "$rr_mode" = scheduled ] && exit 0
+  fail '测速正在进行中'
+ fi
+ install_run_traps
+ if [ -d "$STATE/lock" ]; then
+  [ "$rr_mode" = scheduled ] && exit 0
+  fail_round '配置操作进行中，请稍后重试'
+ fi
+ [ -n "$(running_pid)" ] || fail_round '内核未运行'
+ API_BASE=$(clash_base) || fail_round '当前配置未启用 Clash API'
+ API_SECRET=$(clash_secret)
+ load_probe_api || fail_round '测速实例未就绪，请重启 SingBox 服务'
+ TEST_URL=$(score_url)
+ TEST_TIMEOUT=$(score_timeout)
+ CURL_MAX=$(( (TEST_TIMEOUT + 999) / 1000 + 1 ))
+ TMP_RUN="$STATE/score.tmp.$$"
+ mkdir "$TMP_RUN" 2>/dev/null || fail_round '创建临时目录失败'
+ PROBE_STOP_FILE="$TMP_RUN/abort"
+ fetch_proxies "$TMP_RUN/proxies.json" || fail_round '获取内核节点列表失败'
+ refresh_nodes "$TMP_RUN/proxies.json" "$TMP_RUN" || fail_round '同步节点失败'
+ ROUND_STARTED=$(now_epoch)
+ ROUND_TOTAL=$(wc -l < "$TMP_RUN/present.tsv" | tr -d ' ')
+ [ -n "$ROUND_TOTAL" ] || ROUND_TOTAL=0
+ if [ "$ROUND_TOTAL" -le 0 ]; then
+  write_state 0 "$ROUND_STARTED" "$ROUND_STARTED" 0 0 '暂无可测速节点'
+  ROUND_ACTIVE=0
+  exit 0
+ fi
+ ROUND_ACTIVE=1
+ mkdir -p "$ACTIVE_DIR" "$LIVE_DIR" 2>/dev/null || :
+ rm -f "$ACTIVE_DIR"/round.* "$LIVE_DIR"/round.* "$LIVE_DIR"/single.* 2>/dev/null || :
+ prune_runtime_files
+ write_state 1 "$ROUND_STARTED" 0 0 "$ROUND_TOTAL" ''
+ rr_threads=$(score_threads)
+ rr_w=1
+ while [ "$rr_w" -le "$rr_threads" ]; do
+  : > "$TMP_RUN/work.$rr_w.tsv"
+  rr_w=$((rr_w + 1))
+ done
+ rr_idx=0
+ while IFS="$(printf '\t')" read -r _ _ rr_srv _ _ rr_probe; do
+  [ -n "$rr_srv" ] && [ -n "$rr_probe" ] || continue
+  rr_idx=$((rr_idx + 1))
+  rr_w=$(( (rr_idx - 1) % rr_threads + 1 ))
+  printf '%s\t%s\t%s\n' "$rr_idx" "$rr_srv" "$rr_probe" >> "$TMP_RUN/work.$rr_w.tsv"
+ done < "$TMP_RUN/present.tsv"
+ (
+  while [ ! -f "$TMP_RUN/stop-progress" ]; do
+   pr_done=$(cat "$TMP_RUN"/worker.*.out 2>/dev/null | wc -l | tr -d ' ')
+   write_state 1 "$ROUND_STARTED" 0 "${pr_done:-0}" "$ROUND_TOTAL" ''
+   sleep 1
+  done
+ ) &
+ rr_progress_pid=$!
+ CHILD_PIDS="$rr_progress_pid"
+ rr_worker_pids=''
+ rr_w=1
+ while [ "$rr_w" -le "$rr_threads" ]; do
+  (
+   w_out="$TMP_RUN/worker.$rr_w.out"
+   w_live="$LIVE_DIR/round.$rr_w"
+   : > "$w_out"
+   : > "$w_live"
+   while IFS="$(printf '\t')" read -r w_seq w_srv w_probe; do
+    [ -n "$w_srv" ] && [ -n "$w_probe" ] || continue
+    [ ! -f "$TMP_RUN/abort" ] || break
+    printf '%s\n' "$w_srv" > "$ACTIVE_DIR/round.$rr_w"
+    w_line=$(probe_node "$w_srv" "$w_probe")
+    w_rc=$?
+    if [ "$w_rc" -ne 0 ]; then
+     if [ "$w_rc" -eq 2 ]; then
+      printf '%s\n' '测速实例不可达或鉴权失败，已中止本轮测速' > "$TMP_RUN/worker.$rr_w.err"
+      : > "$TMP_RUN/abort"
+     fi
+     break
+    fi
+    w_ts=$(now_epoch)
+    printf '%s\t%s\n' "$w_ts" "$w_line" >> "$w_live"
+    : > "$ACTIVE_DIR/round.$rr_w"
+    printf '%s\t%s\n' "$w_seq" "$w_line" >> "$w_out"
+   done < "$TMP_RUN/work.$rr_w.tsv"
+  ) &
+  rr_worker_pids="$rr_worker_pids $!"
+  rr_w=$((rr_w + 1))
+ done
+ CHILD_PIDS="$CHILD_PIDS$rr_worker_pids"
+ for rr_pid in $rr_worker_pids; do
+  wait "$rr_pid" 2>/dev/null || :
+ done
+ if [ -f "$TMP_RUN/abort" ]; then
+  rr_err=$(cat "$TMP_RUN"/worker.*.err 2>/dev/null | head -n 1)
+  [ -n "$rr_err" ] || rr_err='测速实例异常，已中止本轮测速'
+  fail_round "$rr_err"
+ fi
+ : > "$TMP_RUN/stop-progress"
+ wait "$rr_progress_pid" 2>/dev/null || :
+ CHILD_PIDS=''
+ cat "$TMP_RUN"/worker.*.out 2>/dev/null | sort -n -k1,1 > "$TMP_RUN/results.seq.tsv"
+ acquire_store_lock || fail_round '存储繁忙，请稍后重试'
+ rr_cid=$(running_id)
+ rr_ts=$(now_epoch)
+ rr_day=$(epoch_date "$rr_ts")
+ rr_hist="$HIST_DIR/$rr_day.tsv"
+ while IFS="$(printf '\t')" read -r _ rr_srv rr_ok rr_med rr_ff rr_to; do
+  [ -n "$rr_srv" ] || continue
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$rr_ts" "$rr_srv" "$rr_ok" "$rr_med" "$rr_ff" "$rr_to" "$rr_cid" >> "$rr_hist"
+ done < "$TMP_RUN/results.seq.tsv"
+ prune_history
+ release_store_lock
+ ROUND_ACTIVE=0
+ write_state 0 "$ROUND_STARTED" "$(now_epoch)" "$ROUND_TOTAL" "$ROUND_TOTAL" ''
+ rm -f "$LIVE_DIR"/round.* "$ACTIVE_DIR"/round.* 2>/dev/null || :
+ exit 0
+}
+
+cmd_run_async() {
+ ensure_dirs
+ [ "$(score_enabled)" = 1 ] || fail '节点评分已关闭，请先开启总开关'
+ [ -n "$(running_pid)" ] || fail '内核未运行'
+ [ -n "$(clash_base)" ] || fail '当前配置未启用 Clash API'
+ [ -d "$STATE/lock" ] && fail '配置操作进行中，请稍后重试'
+ lock_busy && fail '测速正在进行中'
+ load_probe_api || fail '测速实例未就绪，请重启 SingBox 服务'
+ ( "$0" run >"$STATE/score.worker.log" 2>&1 </dev/null & )
+ printf '{"ok":true,"started":true}\n'
+}
+
+count_nodes() {
+ if [ -f "$NODES" ] && [ -s "$NODES" ]; then
+  read -r COUNT_TOTAL COUNT_PRESENT COUNT_MISSING <<EOF
+$(awk -F '\t' '{ t++; if ($7 + 0 == 1) p++; else m++ } END { printf "%d %d %d", t, p, m }' "$NODES")
+EOF
+ else
+  COUNT_TOTAL=0; COUNT_PRESENT=0; COUNT_MISSING=0
+ fi
+}
+
+cmd_sync() {
+ ensure_dirs
+ [ -n "$(running_pid)" ] || fail '内核未运行'
+ [ -d "$STATE/lock" ] && fail '配置操作进行中，请稍后重试'
+ API_BASE=$(clash_base) || fail '当前配置未启用 Clash API'
+ API_SECRET=$(clash_secret)
+ acquire_store_lock || fail '存储繁忙，请稍后重试'
+ install_run_traps
+ TMP_RUN="$STATE/score.tmp.$$"
+ mkdir "$TMP_RUN" 2>/dev/null || fail '创建临时目录失败'
+ fetch_proxies "$TMP_RUN/proxies.json" || fail '获取内核节点列表失败'
+ refresh_nodes_inner "$TMP_RUN/proxies.json" "$TMP_RUN" || fail '同步节点失败'
+ count_nodes
+ printf '{"ok":true,"total":%s,"present":%s,"missing":%s}\n' "$COUNT_TOTAL" "$COUNT_PRESENT" "$COUNT_MISSING"
+}
+
+cmd_delete_missing() {
+ ensure_dirs
+ if [ ! -f "$NODES" ] || [ ! -s "$NODES" ]; then
+  printf '{"ok":true,"deleted":0}\n'
+  return 0
+ fi
+ acquire_store_lock || fail '存储繁忙，请稍后重试'
+ install_run_traps
+ TMP_RUN="$STATE/score.tmp.$$"
+ mkdir "$TMP_RUN" 2>/dev/null || fail '创建临时目录失败'
+ dm_cid=$(running_id)
+ awk -F '\t' -v cid="$dm_cid" '$7 + 0 == 0 { c = (NF >= 12 && $10 != "" ? $10 : cid); print c "\t" $3 }' "$NODES" > "$TMP_RUN/del.srv"
+ dm_n=$(wc -l < "$TMP_RUN/del.srv" | tr -d ' ')
+ [ -n "$dm_n" ] || dm_n=0
+ if [ "$dm_n" -gt 0 ]; then
+  awk -F '\t' '$7 + 0 == 1' "$NODES" > "$TMP_RUN/nodes.new" || fail '清理失败'
+  mv -f "$TMP_RUN/nodes.new" "$NODES" || fail '清理失败'
+  for f in "$HIST_DIR"/20*.tsv; do
+   [ -f "$f" ] || continue
+   awk -F '\t' -v cid="$dm_cid" 'NR == FNR { del[$1 SUBSEP $2] = 1; next } { c = (NF >= 7 && $7 != "" ? $7 : cid); if (!((c SUBSEP $2) in del)) print }' "$TMP_RUN/del.srv" "$f" > "$TMP_RUN/hist.new" || continue
+   mv -f "$TMP_RUN/hist.new" "$f" || continue
+   [ -s "$f" ] || rm -f "$f"
+  done
+  rm -f "$STATE"/score.cache.* 2>/dev/null || :
+ fi
+ printf '{"ok":true,"deleted":%s}\n' "$dm_n"
+}
+
+cmd_test_node() {
+ tn_srv=${1:-}
+ [ -n "$tn_srv" ] && [ ${#tn_srv} -le 255 ] || fail '节点无效'
+ ! printf '%s' "$tn_srv" | LC_ALL=C grep -q '[[:cntrl:]]' || fail '节点无效'
+ ensure_dirs
+ [ "$(score_enabled)" = 1 ] || fail '节点评分已关闭，请先开启总开关'
+ [ -n "$(running_pid)" ] || fail '内核未运行'
+ [ -n "$(clash_base)" ] || fail '当前配置未启用 Clash API'
+ [ ! -d "$STATE/lock" ] || fail '配置操作进行中，请稍后重试'
+ load_probe_api || fail '测速实例未就绪，请重启 SingBox 服务'
+ [ -f "$NODES" ] && [ -s "$NODES" ] || fail '节点不存在或已失效'
+ tn_name=$(awk -F '\t' -v s="$tn_srv" '$3 == s && $7 + 0 == 1 { print $5; exit }' "$NODES" 2>/dev/null || :)
+ [ -n "$tn_name" ] || fail '节点不存在或已失效'
+ prune_runtime_files
+ if grep -F -x -q "$tn_srv" "$ACTIVE_DIR"/* 2>/dev/null; then
+  printf '{"ok":true,"started":false}\n'
+  return 0
+ fi
+ ( "$0" test-one "$tn_srv" >/dev/null 2>&1 </dev/null & )
+ printf '{"ok":true,"started":true}\n'
+}
+
+cmd_test_one() {
+ to_srv=${1:-}
+ [ -n "$to_srv" ] || exit 0
+ ensure_dirs
+ [ ! -d "$STATE/lock" ] || exit 0
+ to_info=$(awk -F '\t' -v s="$to_srv" '$3 == s && $7 + 0 == 1 { print $10 "|" $12; exit }' "$NODES" 2>/dev/null || :)
+ to_cid=${to_info%%|*}
+ to_probe=${to_info#*|}
+ [ "$to_info" != "$to_cid" ] && [ -n "$to_probe" ] || exit 0
+ [ -n "$to_cid" ] || to_cid=$(running_id)
+ TEST_URL=$(score_url)
+ TEST_TIMEOUT=$(score_timeout)
+ CURL_MAX=$(( (TEST_TIMEOUT + 999) / 1000 + 1 ))
+ mkdir -p "$ACTIVE_DIR" "$LIVE_DIR" 2>/dev/null || exit 0
+ to_act="$ACTIVE_DIR/single.$$"
+ TO_ACT=$to_act
+ cleanup_test_one() {
+  [ -z "${TO_ACT:-}" ] || rm -f "$TO_ACT" 2>/dev/null || :
+  release_store_lock
+ }
+ trap cleanup_test_one EXIT
+ trap 'cleanup_test_one; exit 1' HUP INT TERM
+ printf '%s\n' "$to_srv" > "$to_act"
+ PROBE_STOP_FILE=''
+ load_probe_api || exit 1
+ to_line=$(probe_node "$to_srv" "$to_probe")
+ [ "$?" -eq 0 ] || exit 1
+ [ ! -d "$STATE/lock" ] || exit 1
+ to_ts=$(now_epoch)
+ if acquire_store_lock; then
+  to_day=$(epoch_date "$to_ts")
+  printf '%s\t%s\t%s\n' "$to_ts" "$to_line" "$to_cid" >> "$HIST_DIR/$to_day.tsv"
+  prune_history
+  rm -f "$STATE"/score.cache.* 2>/dev/null || :
+  release_store_lock
+ fi
+ printf '%s\t%s\n' "$to_ts" "$to_line" >> "$LIVE_DIR/single.$$"
+ exit 0
+}
+
+cmd_save_settings() {
+ ss_enabled=${1:-}; ss_url=${2:-}; ss_timeout=${3:-}; ss_interval=${4:-}; ss_threads=${5:-}
+ [ -n "$ss_threads" ] || ss_threads=$(score_threads)
+ valid_bool "$ss_enabled" && valid_url "$ss_url" && valid_timeout "$ss_timeout" && valid_interval "$ss_interval" && valid_threads "$ss_threads" || fail '评分设置参数无效'
+ acquire_ctl_lock || fail '操作繁忙，请稍后重试'
+ trap release_ctl_lock EXIT
+ trap 'release_ctl_lock; exit 1' HUP INT TERM
+ ensure_dirs
+ "$UCI" -q get singbox.score >/dev/null 2>&1 || "$UCI" set singbox.score=score 2>/dev/null || fail '无法保存评分设置'
+ "$UCI" set "singbox.score.enabled=$ss_enabled"
+ "$UCI" set "singbox.score.url=$ss_url"
+ "$UCI" set "singbox.score.timeout_ms=$ss_timeout"
+ "$UCI" set "singbox.score.interval_sec=$ss_interval"
+ "$UCI" set "singbox.score.threads=$ss_threads"
+ "$UCI" commit singbox || fail '无法保存评分设置'
+ chmod 600 /etc/config/singbox 2>/dev/null || :
+ write_cron || fail '更新定时任务失败'
+ ok '评分设置已保存'
+}
+
+cmd_status() {
+ st_now=$(now_epoch)
+ st_avail=false; st_probe=false; st_msg=''
+ if [ -z "$(running_pid)" ]; then
+  st_msg='内核未运行'
+ elif [ -z "$(clash_base)" ]; then
+  st_msg='当前配置未启用 Clash API'
+ elif load_probe_api; then
+  st_avail=true; st_probe=true
+ else
+  st_msg='测速实例未就绪，请重启 SingBox 服务'
+ fi
+ st_running=0; st_started=0; st_finished=0; st_done=0; st_total=0; st_error=''
+ if [ -f "$RUNTIME" ] && [ ! -L "$RUNTIME" ]; then
+  st_running=$(jsonfilter -i "$RUNTIME" -e '@.running' 2>/dev/null || echo 0)
+  st_started=$(jsonfilter -i "$RUNTIME" -e '@.started_at' 2>/dev/null || echo 0)
+  st_finished=$(jsonfilter -i "$RUNTIME" -e '@.finished_at' 2>/dev/null || echo 0)
+  st_done=$(jsonfilter -i "$RUNTIME" -e '@.done' 2>/dev/null || echo 0)
+  st_total=$(jsonfilter -i "$RUNTIME" -e '@.total' 2>/dev/null || echo 0)
+  st_error=$(jsonfilter -i "$RUNTIME" -e '@.error' 2>/dev/null || :)
+ fi
+ for v in st_running st_started st_finished st_done st_total; do
+  eval "case \"\$$v\" in ''|*[!0-9]*) $v=0;; esac"
+ done
+ if [ "$st_running" = 1 ] && ! lock_busy; then
+  st_finished=$(now_epoch); st_error='测速中断'; st_running=0
+  write_state 0 "$st_started" "$st_finished" "$st_done" "$st_total" "$st_error"
+ fi
+ st_lr=$(last_round_ts); [ -n "$st_lr" ] || st_lr=0
+ count_nodes
+ prune_runtime_files
+ st_active=$(for f in "$ACTIVE_DIR"/*; do
+  [ -f "$f" ] || continue
+  v=$(cat "$f" 2>/dev/null || :)
+  [ -n "$v" ] && printf '%s\n' "$v"
+ done | awk 'BEGIN { printf "[" } { gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); if (n++) printf ","; printf "\"%s\"", $0 } END { printf "]" }')
+ st_live=$(cat "$LIVE_DIR"/* 2>/dev/null | awk -F '\t' 'BEGIN { printf "[" } NF >= 6 { if (n++) printf ","; med = $4; if (med == "-" || med == "") med = "-1"; printf "[\"%s\",%d,%d,%d,%d,%d]", $2, $3 + 0, med + 0, $5 + 0, $6 + 0, $1 + 0 } END { printf "]" }')
+ printf '{"ok":true,"now":%s,"available":%s,"probe_available":%s,"message":"%s","running":%s,"started_at":%s,"finished_at":%s,"done":%s,"total":%s,"error":"%s","last_round":%s,"enabled":%s,"url":"%s","timeout_ms":%s,"interval_sec":%s,"threads":%s,"total_nodes":%s,"present_nodes":%s,"missing_nodes":%s,"active":%s,"live":%s}\n' \
+  "$st_now" "$st_avail" "$st_probe" "$(json_quote "$st_msg")" "$st_running" "$st_started" "$st_finished" "$st_done" "$st_total" \
+  "$(json_quote "$st_error")" "$st_lr" "$(score_enabled)" "$(json_quote "$(score_url)")" "$(score_timeout)" "$(score_interval_sec)" "$(score_threads)" "$COUNT_TOTAL" "$COUNT_PRESENT" "$COUNT_MISSING" "$st_active" "$st_live"
+}
+
+cmd_data() {
+ ensure_dirs
+ dt_range=${1:-$RANGE_DEFAULT}
+ case "$dt_range" in 3600|21600|86400|604800|2592000) :;; *) dt_range=$RANGE_DEFAULT;; esac
+ case "$dt_range" in
+  3600) dt_bucket=60;;
+  21600) dt_bucket=180;;
+  86400) dt_bucket=900;;
+  604800) dt_bucket=3600;;
+  *) dt_bucket=14400;;
+ esac
+ dt_now=$(now_epoch)
+ dt_last=$(last_round_ts); [ -n "$dt_last" ] || dt_last=0
+ if [ ! -f "$NODES" ] || [ ! -s "$NODES" ]; then
+  printf '{"ok":true,"generated_at":%s,"range":%s,"bucket":%s,"last_round":0,"nodes":[]}\n' "$dt_now" "$dt_range" "$dt_bucket"
+  return 0
+ fi
+ dt_rid=$(running_id)
+ dt_cfg=''
+ [ -z "$dt_rid" ] || dt_cfg=$(profile_name "$dt_rid")
+ [ -n "$dt_cfg" ] || dt_cfg=$dt_rid
+ dt_hsig=''
+ for f in "$HIST_DIR"/20*.tsv; do
+  [ -f "$f" ] && dt_hsig="$dt_hsig:${f##*/}:$(file_sig "$f")"
+ done
+ dt_tb=$((dt_now / 5))
+ dt_sig="data-v3-$dt_range-$dt_tb-$(file_sig "$NODES")-$dt_last-$dt_hsig-$dt_rid-$dt_cfg"
+ cache="$STATE/score.cache.$dt_range"
+ if [ -f "$cache" ] && [ ! -L "$cache" ] && [ "$(head -n 1 "$cache" 2>/dev/null)" = "SIG $dt_sig" ]; then
+  tail -n +2 "$cache"
+  return 0
+ fi
+ set -- "$NODES"
+ for f in "$HIST_DIR"/20*.tsv; do
+  [ -f "$f" ] && set -- "$@" "$f"
+ done
+ out="$STATE/score.data.$$"
+ awk -F '\t' -v now="$dt_now" -v range="$dt_range" -v bucket="$dt_bucket" -v cur_cfg="$dt_cfg" -v cur_cid="$dt_rid" '
+  function jesc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/\r/, "\\r", s); gsub(/\t/, "\\t", s); return s }
+  FNR == NR {
+   if (NF < 1) next
+   n++
+   if (NF >= 12) {
+    nk[n] = $1; nu[n] = $2; ns[n] = $3; np[n] = $4; nnm[n] = $5; nal[n] = $6; npr[n] = $7; nls[n] = $8; nty[n] = $9; ncid[n] = $10; ncname[n] = $11
+   } else {
+    nk[n] = jesc($1); nu[n] = jesc($2); ns[n] = $3; np[n] = $4; nnm[n] = jesc($5); nal[n] = $6; npr[n] = $7; nls[n] = $8; nty[n] = jesc($9); ncid[n] = cur_cid; ncname[n] = cur_cfg
+   }
+   if (ncid[n] == "") ncid[n] = cur_cid
+   if (ncname[n] == "") ncname[n] = cur_cfg
+   idx[ncid[n] SUBSEP ns[n]] = n
+   next
+  }
+  {
+   if (NF < 2) next
+   srv = $2; hcid = (NF >= 7 && $7 != "" ? $7 : cur_cid); nkey = hcid SUBSEP srv
+   if (!(nkey in idx)) next
+   ni = idx[nkey]
+   ts = $1 + 0; ok = $3 + 0; med = $4; ff = $5 + 0; to = $6 + 0
+   if (!(nkey in latest) || ts >= latest[nkey]) { latest[nkey] = ts; l_ok[nkey] = ok; l_med[nkey] = med; l_ff[nkey] = ff; l_to[nkey] = to }
+   if (ts > all_latest) all_latest = ts
+   if (ts < now - range) next
+   rounds[nkey]++
+   oksum[nkey] += ok
+   probe[nkey] += ok + ff + to
+   if (med != "-" && med != "") {
+    hits[nkey]++
+    dsum[nkey] += med
+    dsumsq[nkey] += med * med
+    if (hits[nkey] == 1 || med + 0 < dmin[nkey]) dmin[nkey] = med + 0
+    if (hits[nkey] == 1 || med + 0 > dmax[nkey]) dmax[nkey] = med + 0
+   }
+   b = int(ts / bucket) * bucket
+   bk = nkey SUBSEP b
+   bprobe[bk] += ok + ff + to
+   bok[bk] += ok
+   if (med != "-" && med != "") { bhits[bk]++; bsum[bk] += med }
+   if (!(nkey in bmin) || b < bmin[nkey]) bmin[nkey] = b
+   if (!(nkey in bmax) || b > bmax[nkey]) bmax[nkey] = b
+  }
+  END {
+   printf "{\"ok\":true,\"generated_at\":%d,\"range\":%d,\"bucket\":%d,\"last_round\":%d,\"nodes\":[", now, range, bucket, all_latest
+   for (i = 1; i <= n; i++) {
+    nkey = ncid[i] SUBSEP ns[i]
+    cfg_i = (ncid[i] == cur_cid && cur_cfg != "") ? cur_cfg : ncname[i]
+    if (cfg_i == "") cfg_i = cur_cfg
+    if (i > 1) printf ","
+    ps = probe[nkey] + 0; os = oksum[nkey] + 0; hv = hits[nkey] + 0
+    avail = (ps > 0) ? 100 * os / ps : -1
+    avg = (hv > 0) ? dsum[nkey] / hv : -1
+    lat = 0
+    stab = 0
+    if (avg >= 0) {
+     lat = 100 - (avg > 100 ? (avg - 100) / 10 : 0)
+     if (lat < 0) lat = 0
+     variance = dsumsq[nkey] / hv - avg * avg
+     if (variance < 0) variance = 0
+     stab = 100 - sqrt(variance) * 0.5
+     if (stab < 0) stab = 0
+     if (stab > 100) stab = 100
+    }
+    score = (ps > 0) ? 0.65 * avail + 0.25 * lat + 0.10 * stab : -1
+    if (score >= 0 && (nkey in latest) && l_ok[nkey] + 0 == 0) score -= 10
+    if (score > 100) score = 100
+    if (score < 0 && ps > 0) score = 0
+    stars = 0
+    if (score >= 90) stars = 5
+    else if (score >= 80) stars = 4
+    else if (score >= 70) stars = 3
+    else if (score >= 60) stars = 2
+    else if (score > 0) stars = 1
+    cur = "null"; curts = 0; cok = 0; cff = 0; cto = 0
+    if (nkey in latest) {
+     curts = latest[nkey]; cok = l_ok[nkey] + 0; cff = l_ff[nkey] + 0; cto = l_to[nkey] + 0
+     if (l_med[nkey] != "-" && l_med[nkey] != "") cur = sprintf("%d", l_med[nkey] + 0)
+    }
+    printf "{\"key\":\"%s\",\"uuid\":\"%s\",\"server\":\"%s\",\"port\":\"%s\",\"name\":\"%s\",\"type\":\"%s\",\"config_name\":\"%s\",\"aliases\":%d,\"present\":%d,\"current\":%s,\"current_ok\":%d,\"current_ff\":%d,\"current_to\":%d,\"current_ts\":%d,\"availability\":%s,\"avg\":%s,\"rounds\":%d,\"probes\":%d,\"ok_probes\":%d,\"score\":%s,\"stars\":%d,\"series\":[", \
+     nk[i], nu[i], jesc(ns[i]), jesc(np[i]), nnm[i], nty[i], jesc(cfg_i), nal[i] + 0, npr[i] + 0, cur, cok, cff, cto, curts, \
+     (avail >= 0 ? sprintf("%.1f", avail) : "null"), (avg >= 0 ? sprintf("%d", avg + 0.5) : "null"), \
+     rounds[nkey] + 0, ps, os, (ps > 0 ? sprintf("%d", score + 0.5) : "null"), stars
+    first = 1
+    if (nkey in bmin) {
+     for (b = bmin[nkey]; b <= bmax[nkey]; b += bucket) {
+      bk = nkey SUBSEP b
+      if (!(bk in bprobe)) continue
+      if (!first) printf ","
+      first = 0
+      bp = bprobe[bk] + 0; bo = bok[bk] + 0; bh = bhits[bk] + 0
+      bavg = (bh > 0) ? sprintf("%d", bsum[bk] / bh + 0.5) : "null"
+      bav = (bp > 0) ? sprintf("%d", 100 * bo / bp + 0.5) : 0
+      printf "[%d,%s,%d]", b, bavg, bav
+     }
+    }
+    printf "]}"
+   }
+   printf "]}\n"
+  }' "$@" > "$out" || { rm -f "$out"; fail '统计失败'; }
+ tmpc="$STATE/.score-cache.$$"
+ { printf 'SIG %s\n' "$dt_sig"; cat "$out"; } > "$tmpc" 2>/dev/null && mv -f "$tmpc" "$cache" 2>/dev/null || :
+ cat "$out"
+ rm -f "$out"
+}
+
+case "$ACTION" in
+ init) cmd_init;;
+ scheduled)
+  [ "$(score_enabled)" = 1 ] || exit 0
+  [ -n "$(running_pid)" ] || exit 0
+  [ -n "$(clash_base)" ] || exit 0
+  [ -d "$STATE/lock" ] && exit 0
+  lock_busy && exit 0
+  load_probe_api || exit 0
+  run_round scheduled;;
+ run) run_round manual;;
+ run-async) cmd_run_async;;
+ test-node) cmd_test_node "${1:-}";;
+ test-one) cmd_test_one "${1:-}";;
+ post-start)
+  [ "$(score_enabled)" = 1 ] || exit 0
+  ps_i=0
+  while [ "$ps_i" -lt 12 ]; do
+   if [ ! -d "$STATE/lock" ]; then
+    "$0" sync >/dev/null 2>&1 && exit 0
+   fi
+   sleep 1
+   ps_i=$((ps_i+1))
+  done
+  exit 0;;
+ cron) ensure_dirs; write_cron || fail '更新定时任务失败'; ok '定时任务已更新';;
+ sync) cmd_sync;;
+ delete-missing) cmd_delete_missing;;
+ status) cmd_status;;
+ data) cmd_data "${1:-}";;
+ save-settings) cmd_save_settings "${1:-}" "${2:-}" "${3:-}" "${4:-}" "${5:-}";;
+ *) fail '不支持的操作';;
+esac
