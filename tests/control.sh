@@ -23,11 +23,15 @@ if "$ctl" download '' 'HTTP 配置' http://example.invalid/config.json 0 > "$roo
 
 # Stale control locks with dead PIDs or missing PID files are recovered.
 mkdir -p "$root/state/lock"; echo 999999 > "$root/state/lock/pid"
-"$ctl" edit home Home https://example.invalid/config.json >/dev/null
-[ ! -d "$root/state/lock" ]
+"$ctl" edit home Home https://example.invalid/config.json >/dev/null &
+edit_a=$!
+"$ctl" edit home Home https://example.invalid/config.json >/dev/null &
+edit_b=$!
+wait "$edit_a"; wait "$edit_b"
+[ ! -d "$root/state/lock" ] && [ ! -d "$root/state/.lock-reap" ]
 mkdir -p "$root/state/lock"; touch -t 202001010000 "$root/state/lock"
 "$ctl" edit home Home https://example.invalid/config.json >/dev/null
-[ ! -d "$root/state/lock" ]
+[ ! -d "$root/state/lock" ] && [ ! -d "$root/state/.lock-reap" ]
 
 # TERM cleanup releases the lock and exits without committing partial work.
 : > "$root/slow-download"
@@ -169,25 +173,28 @@ sh -c 'lock=$1; mkdir -p "$lock"; echo $$ > "$lock/pid"; trap "rm -f \"$lock/pid
 score_pid=$!
 sh -c 'dir=$1; f="$dir/single.$$"; mkdir -p "$dir"; echo 10.0.0.1 > "$f"; trap "rm -f \"$f\"; exit 0" TERM; while :; do sleep 1; done' sh "$root/state/score.active" &
 single_pid=$!
+sh -c 'lock=$1; mkdir -p "$lock"; echo $$ > "$lock/pid"; trap "rm -f \"$lock/pid\"; rmdir \"$lock\"; exit 0" TERM; while :; do sleep 1; done' sh "$root/state/score.store.lock" &
+store_pid=$!
 i=0
 while [ "$i" -lt 30 ]; do
- [ -f "$root/state/score.lock/pid" ] && [ -f "$root/state/score.active/single.$single_pid" ] && break
+ [ -f "$root/state/score.lock/pid" ] && [ -f "$root/state/score.active/single.$single_pid" ] && [ -f "$root/state/score.store.lock/pid" ] && break
  sleep 0.1; i=$((i + 1))
 done
-[ -f "$root/state/score.lock/pid" ] && [ -f "$root/state/score.active/single.$single_pid" ]
+[ -f "$root/state/score.lock/pid" ] && [ -f "$root/state/score.active/single.$single_pid" ] && [ -f "$root/state/score.store.lock/pid" ]
 "$ctl" restart | grep -q '"ok":true'
 pid_running() {
  pstate=$(ps -p "$1" -o stat= 2>/dev/null | tr -d ' ')
  case "$pstate" in ''|Z*) return 1;; *) return 0;; esac
 }
-if pid_running "$score_pid" || pid_running "$single_pid"; then
+if pid_running "$score_pid" || pid_running "$single_pid" || pid_running "$store_pid"; then
  echo 'scoring process survived control restart' >&2
- kill -KILL "$score_pid" "$single_pid" 2>/dev/null || :
+ kill -KILL "$score_pid" "$single_pid" "$store_pid" 2>/dev/null || :
  exit 1
 fi
-[ ! -d "$root/state/score.lock" ] && [ ! -f "$root/state/score.active/single.$single_pid" ]
+[ ! -d "$root/state/score.lock" ] && [ ! -f "$root/state/score.active/single.$single_pid" ] && [ ! -d "$root/state/score.store.lock" ]
 wait "$score_pid" 2>/dev/null || :
 wait "$single_pid" 2>/dev/null || :
+wait "$store_pid" 2>/dev/null || :
 
 : > "$root/delay-next-start"
 "$ctl" restart >/dev/null
@@ -271,16 +278,38 @@ PY
 printf 'broken' > "$root/download.json"
 before=$(cat "$root/restart-count")
 if "$ctl" update-restart > "$root/result"; then echo 'invalid update-restart succeeded' >&2; exit 1; fi
-grep -q '"error":"更新配置文件失败"' "$root/result"
+grep -q '配置校验失败' "$root/result"
 [ "$(cat "$root/restart-count")" -eq "$before" ]
 "$ctl" view home | python3 -c 'import json,sys; assert json.load(sys.stdin)["content"] == "{\"updated_by_restart\":true}\n"'
 printf '{"never_written":true}\n' > "$root/download.json"
 : > "$root/curl-fail"
 if "$ctl" update-restart > "$root/result"; then echo 'failed download update-restart succeeded' >&2; exit 1; fi
 unlink "$root/curl-fail"
-grep -q '"error":"更新配置文件失败"' "$root/result"
+grep -q '下载失败' "$root/result"
 [ "$(cat "$root/restart-count")" -eq "$before" ]
 "$ctl" view home | python3 -c 'import json,sys; assert json.load(sys.stdin)["content"] == "{\"updated_by_restart\":true}\n"'
+
+# Restart failure after update rolls back the file and restores the old service.
+printf '{"rollback_me":true}\n' > "$root/download.json"
+: > "$root/fail-next-restart"
+before=$(cat "$root/restart-count")
+if "$ctl" update-restart > "$root/result"; then echo 'update-restart survived failed restart' >&2; exit 1; fi
+grep -q '更新后启动失败，已恢复旧配置' "$root/result"
+[ "$(cat "$root/restart-count")" -eq "$((before + 2))" ]
+"$ctl" view home | python3 -c 'import json,sys; assert json.load(sys.stdin)["content"] == "{\"updated_by_restart\":true}\n"'
+"$ctl" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["state"] == "running" and d["actual"] == "home", d'
+
+# A probe failure after the main restart keeps the updated file and reports the real reason.
+printf '{"probe_failure_update":true}\n' > "$root/download.json"
+: > "$root/fail-next-probe"
+before=$(cat "$root/restart-count")
+if SB_PROBE_WAIT_SEC=1 "$ctl" update-restart > "$root/result"; then echo 'update-restart succeeded without probe' >&2; exit 1; fi
+grep -q '配置已更新并重启内核，但测速实例未就绪' "$root/result"
+[ "$(cat "$root/restart-count")" -eq "$((before + 1))" ]
+[ -f "$root/pid" ] && [ -f "$root/state/running" ] && [ -f "$root/state/panels" ]
+"$ctl" view home | python3 -c 'import json,sys; assert json.load(sys.stdin)["content"] == "{\"probe_failure_update\":true}\n"'
+"$ctl" start >/dev/null
+[ -f "$root/probe-pid" ] && [ -f "$root/state/score-probe.api" ]
 
 # Local files cannot be updated, and no restart is attempted.
 "$SB_UCI" set singbox.main.active_config=localtest

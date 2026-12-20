@@ -96,37 +96,70 @@ profile_label() {
  [ -n "$pl_label" ] || pl_label=${1:-当前配置}
  printf '%s' "$pl_label"
 }
-ctl_lock_mtime() {
- stat -c '%Y' "$STATE/lock" 2>/dev/null || stat -f '%m' "$STATE/lock" 2>/dev/null || :
+path_mtime() {
+ stat -c '%Y' "$1" 2>/dev/null || stat -f '%m' "$1" 2>/dev/null || :
 }
 ctl_lock_release() {
  rm -f "$STATE/lock/pid" 2>/dev/null || :
  rmdir "$STATE/lock" 2>/dev/null || :
+}
+ctl_lock_fresh_empty() {
+ [ -d "$STATE/lock" ] && [ ! -s "$STATE/lock/pid" ] || return 1
+ clm=$(path_mtime "$STATE/lock"); cln=$(date +%s)
+ case "$clm" in
+  ''|*[!0-9]*) return 0;;
+  *) [ $((cln - clm)) -lt 2 ];;
+ esac
 }
 ctl_lock_active() {
  [ -d "$STATE/lock" ] || return 1
  clp=$(cat "$STATE/lock/pid" 2>/dev/null || :)
  case "$clp" in
   ''|*[!0-9]*)
-   if [ -z "$clp" ]; then
-    clm=$(ctl_lock_mtime); cln=$(date +%s)
-    case "$clm" in
-     ''|*[!0-9]*) return 0;;
-     *) [ $((cln - clm)) -lt 2 ] && return 0;;
-    esac
-   fi
-   ctl_lock_release
+   [ -z "$clp" ] && ctl_lock_fresh_empty && return 0
    return 1;;
  esac
  kill -0 "$clp" 2>/dev/null && return 0
- ctl_lock_release
  return 1
+}
+ctl_lock_reap() {
+ [ -d "$STATE/lock" ] || return 1
+ ctl_lock_guard=$STATE/.lock-reap
+ if ! mkdir "$ctl_lock_guard" 2>/dev/null; then
+  ctl_gr_pid=$(cat "$ctl_lock_guard/pid" 2>/dev/null || :)
+  ctl_gr_stale=0
+  case "$ctl_gr_pid" in ''|*[!0-9]*) ctl_gr_stale=1;; *) kill -0 "$ctl_gr_pid" 2>/dev/null || ctl_gr_stale=1;; esac
+  if [ "$ctl_gr_stale" = 1 ]; then
+   ctl_gr_m=$(path_mtime "$ctl_lock_guard"); ctl_gr_n=$(date +%s)
+   case "$ctl_gr_m" in
+    ''|*[!0-9]*) :;;
+    *) [ $((ctl_gr_n - ctl_gr_m)) -lt 2 ] || { rm -f "$ctl_lock_guard/pid" 2>/dev/null || :; rmdir "$ctl_lock_guard" 2>/dev/null || :; };;
+   esac
+  fi
+  return 1
+ fi
+ printf '%s\n' "$$" > "$ctl_lock_guard/pid"
+ if ctl_lock_active; then
+  rm -f "$ctl_lock_guard/pid" 2>/dev/null || :
+  rmdir "$ctl_lock_guard" 2>/dev/null || :
+  return 1
+ fi
+ [ ! -d "$STATE/lock" ] || ctl_lock_release
+ rm -f "$ctl_lock_guard/pid" 2>/dev/null || :
+ rmdir "$ctl_lock_guard" 2>/dev/null || :
+ return 0
+}
+ctl_lock_busy() {
+ ctl_lock_active && return 0
+ [ -d "$STATE/lock" ] || return 1
+ ctl_lock_reap >/dev/null 2>&1 || :
+ ctl_lock_active
 }
 lock() {
  ensure_dirs
  n=0
  while ! mkdir "$STATE/lock" 2>/dev/null; do
-  if ctl_lock_active; then
+  if ctl_lock_busy || [ -d "$STATE/lock" ]; then
    n=$((n+1)); [ "$n" -lt 30 ] || fail '操作繁忙，请稍后重试'
    sleep 1
   fi
@@ -170,6 +203,35 @@ score_lock_pid() {
  fi
  rm -f "$STATE/score.lock/pid" 2>/dev/null || :; rmdir "$STATE/score.lock" 2>/dev/null || :; return 1
 }
+stop_store_lock() {
+ [ -d "$STATE/score.store.lock" ] || return 0
+ ssp=$(cat "$STATE/score.store.lock/pid" 2>/dev/null || :)
+ case "$ssp" in
+  ''|*[!0-9]*)
+   rm -f "$STATE/score.store.lock/pid" 2>/dev/null || :
+   rmdir "$STATE/score.store.lock" 2>/dev/null || :
+   return 0;;
+ esac
+ kill -TERM "$ssp" 2>/dev/null || :
+ si=0
+ while [ -d "$STATE/score.store.lock" ] && [ "$si" -lt 8 ]; do
+  ssc=$(cat "$STATE/score.store.lock/pid" 2>/dev/null || :)
+  if [ -n "$ssc" ] && ! kill -0 "$ssc" 2>/dev/null; then
+   rm -f "$STATE/score.store.lock/pid" 2>/dev/null || :
+   rmdir "$STATE/score.store.lock" 2>/dev/null || :
+   break
+  fi
+  sleep 1
+  si=$((si+1))
+ done
+ if [ -d "$STATE/score.store.lock" ]; then
+  kill -KILL "$ssp" 2>/dev/null || :
+  sleep 1
+  rm -f "$STATE/score.store.lock/pid" 2>/dev/null || :
+  rmdir "$STATE/score.store.lock" 2>/dev/null || :
+ fi
+ return 0
+}
 stop_active_score() {
  for saf in "$STATE"/score.active/single.*; do
   [ -f "$saf" ] || continue
@@ -201,7 +263,7 @@ stop_active_score() {
    if kill -0 "$sap" 2>/dev/null; then sa_any=1; break; fi
    rm -f "$saf" 2>/dev/null || :
   done
-  [ "$sa_any" = 0 ] && return 0
+  [ "$sa_any" = 0 ] && break
   si=$((si+1))
   [ "$si" -lt 8 ] || break
   sleep 1
@@ -212,6 +274,7 @@ stop_active_score() {
   case "$sap" in ''|*[!0-9]*) :;; *) kill -KILL "$sap" 2>/dev/null || :;; esac
   rm -f "$saf" 2>/dev/null || :
  done
+ stop_store_lock
  return 0
 }
 write_panels() {
@@ -570,15 +633,69 @@ do_update_restart() {
  tmp=$(mktemp "$CONFIGS/.update.XXXXXX") || fail '空间不足'
  trap 'rm -f "$tmp"; ctl_lock_release' EXIT
  trap 'rm -f "$tmp"; ctl_lock_release; exit 1' HUP INT TERM
- if ! ( stage_download "$uname" "$url" "$tmp" ) >/dev/null 2>&1; then
-  rm -f "$tmp" 2>/dev/null || :
-  fail '更新配置文件失败'
+ stage_download "$uname" "$url" "$tmp"
+ old=$CONFIGS/$id.json; backup=$BACKUPS/$id.json
+ was_running=0; [ -z "$(running_pid)" ] || was_running=1
+ changed=0
+ if [ -f "$old" ] && cmp -s "$old" "$tmp"; then
+  rm -f "$tmp"
+ else
+  changed=1
+  if [ -f "$old" ]; then
+   bt=$(mktemp "$BACKUPS/.backup.XXXXXX") || fail '备份失败'
+   cp "$old" "$bt" && chmod 600 "$bt" && mv -f "$bt" "$backup" || fail '备份失败'
+  fi
+  [ ! -f "$backup" ] || chmod 600 "$backup"
+  mv -f "$tmp" "$old" || fail '保存失败'
+  chmod 600 "$old"
  fi
- if ! ( replace_file "$id" "$tmp" "$uname" subscription "$url" 0 update ) >/dev/null 2>&1; then
-  fail '更新配置文件失败'
+ rollback_update() {
+  if [ "$changed" != 1 ] || [ ! -f "$backup" ]; then
+   log_client error "重启失败"
+   fail '重启内核失败'
+  fi
+  rt=$(mktemp "$CONFIGS/.rollback.XXXXXX") || fail '回滚暂存失败，请检查备份'
+  cp "$backup" "$rt" && chmod 600 "$rt" && mv -f "$rt" "$old" || fail '回滚失败，请检查备份'
+  if [ "$was_running" = 1 ]; then
+   log_client info "当前配置：$uname"
+   log_client info "重启内核"
+   if service_restart_wait; then
+    log_client info "重启成功"
+    record '更新失败，已回滚'
+    fail '更新后启动失败，已恢复旧配置'
+   fi
+   record '更新失败，旧服务恢复失败；备份已保留'
+   fail '更新失败且旧服务未恢复，请检查备份'
+  fi
+  if [ -n "$(running_pid)" ]; then "$INIT" stop >/dev/null 2>&1 || :; fi
+  rm -f "$STATE/running" "$STATE/panels"
+  record '更新失败，已回滚'
+  fail '更新后启动失败，已恢复旧配置'
+ }
+ log_client info "当前配置：$uname"
+ log_client info "重启内核"
+ if [ "$was_running" = 1 ]; then
+  if ! service_restart_wait; then
+   log_client error "重启失败"
+   rollback_update
+  fi
+ else
+  if ! "$INIT" start >/dev/null 2>&1; then
+   log_client error "启动失败"
+   rollback_update
+  fi
+  if ! wait_running; then
+   log_client error "启动失败"
+   "$INIT" stop >/dev/null 2>&1 || :
+   rollback_update
+  fi
  fi
- if ! ( restart_internal ) >/dev/null 2>&1; then
-  fail '重启内核失败'
+ printf '%s\n' "$id" > "$STATE/running"
+ write_panels "$id"
+ save_profile "$id" "$uname" subscription "$url"
+ if ! wait_probe_ready; then
+  log_client error "测速实例未就绪"
+  fail '配置已更新并重启内核，但测速实例未就绪，请检查配置或端口占用'
  fi
  record '更新并重启成功'
  log_client info "配置更新并重启成功：$uname"

@@ -33,25 +33,66 @@ upload_release_lock() {
  rm -f /var/run/singbox/lock/pid 2>/dev/null || :
  rmdir /var/run/singbox/lock 2>/dev/null || :
 }
+upload_mtime() {
+ stat -c '%Y' "$1" 2>/dev/null || stat -f '%m' "$1" 2>/dev/null || :
+}
+upload_lock_fresh_empty() {
+ [ -d /var/run/singbox/lock ] && [ ! -s /var/run/singbox/lock/pid ] || return 1
+ ul_m=$(upload_mtime /var/run/singbox/lock); ul_n=$(date +%s)
+ case "$ul_m" in
+  ''|*[!0-9]*) return 0;;
+  *) [ $((ul_n - ul_m)) -lt 2 ];;
+ esac
+}
+upload_lock_active() {
+ [ -d /var/run/singbox/lock ] || return 1
+ ul_pid=$(cat /var/run/singbox/lock/pid 2>/dev/null || :)
+ case "$ul_pid" in
+  ''|*[!0-9]*) [ -z "$ul_pid" ] && upload_lock_fresh_empty && return 0; return 1;;
+ esac
+ kill -0 "$ul_pid" 2>/dev/null && return 0
+ return 1
+}
+upload_reap_lock() {
+ [ -d /var/run/singbox/lock ] || return 1
+ ul_guard=/var/run/singbox/lock.reap
+ if ! mkdir "$ul_guard" 2>/dev/null; then
+  ul_gp=$(cat "$ul_guard/pid" 2>/dev/null || :)
+  ul_stale=0
+  case "$ul_gp" in ''|*[!0-9]*) ul_stale=1;; *) kill -0 "$ul_gp" 2>/dev/null || ul_stale=1;; esac
+  if [ "$ul_stale" = 1 ]; then
+   ul_gm=$(upload_mtime "$ul_guard"); ul_gn=$(date +%s)
+   case "$ul_gm" in
+    ''|*[!0-9]*) :;;
+    *) [ $((ul_gn - ul_gm)) -lt 2 ] || { rm -f "$ul_guard/pid" 2>/dev/null || :; rmdir "$ul_guard" 2>/dev/null || :; };;
+   esac
+  fi
+  return 1
+ fi
+ printf '%s\n' "$$" > "$ul_guard/pid"
+ if upload_lock_active; then
+  rm -f "$ul_guard/pid" 2>/dev/null || :
+  rmdir "$ul_guard" 2>/dev/null || :
+  return 1
+ fi
+ [ ! -d /var/run/singbox/lock ] || upload_release_lock
+ rm -f "$ul_guard/pid" 2>/dev/null || :
+ rmdir "$ul_guard" 2>/dev/null || :
+ return 0
+}
+upload_lock_busy() {
+ upload_lock_active && return 0
+ [ -d /var/run/singbox/lock ] || return 1
+ upload_reap_lock >/dev/null 2>&1 || :
+ upload_lock_active
+}
 upload_lock() {
  n=0
  while ! mkdir /var/run/singbox/lock 2>/dev/null; do
-  ul_pid=$(cat /var/run/singbox/lock/pid 2>/dev/null || :)
-  ul_clear=0
-  case "$ul_pid" in
-   ''|*[!0-9]*)
-    if [ -z "$ul_pid" ]; then
-     ul_m=$(stat -c '%Y' /var/run/singbox/lock 2>/dev/null) || ul_m=$(stat -f '%m' /var/run/singbox/lock 2>/dev/null) || ul_m=''
-     ul_n=$(date +%s)
-     case "$ul_m" in ''|*[!0-9]*) :;; *) [ $((ul_n - ul_m)) -lt 2 ] || ul_clear=1;; esac
-    else
-     ul_clear=1
-    fi;;
-   *) kill -0 "$ul_pid" 2>/dev/null || ul_clear=1;;
-  esac
-  if [ "$ul_clear" = 1 ]; then upload_release_lock; continue; fi
-  n=$((n+1)); [ "$n" -lt 30 ] || error '操作繁忙，请稍后重试'
-  sleep 1
+  if upload_lock_busy || [ -d /var/run/singbox/lock ]; then
+   n=$((n+1)); [ "$n" -lt 30 ] || error '操作繁忙，请稍后重试'
+   sleep 1
+  fi
  done
  printf '%s\n' "$$" > /var/run/singbox/lock/pid
  trap 'upload_release_lock; rm -f "$input"' EXIT

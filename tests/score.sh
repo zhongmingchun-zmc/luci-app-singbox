@@ -485,6 +485,45 @@ while [ "$i" -lt 30 ]; do
 done
 [ "$(cat "$root/score/history"/*.tsv | wc -l | tr -d ' ')" -eq "$((state_before + 1))" ] || { echo 'state-file probe test did not persist' >&2; exit 1; }
 
+# Legacy node rows without probe keys must report expired data instead of silently starting.
+mkdir -p "$root/score-legacy"
+printf 'legacy-key\tlegacy-uuid\t10.0.0.99\t443\tLegacyNode\t1\t1\t%s\tvless\n' "$(date +%s)" > "$root/score-legacy/nodes.tsv"
+if SB_SCORE_DIR="$root/score-legacy" sh "$score" test-node 10.0.0.99 > "$root/result"; then
+ echo 'legacy node test-node accepted' >&2; exit 1
+fi
+grep -q '节点数据已过期' "$root/result"
+
+# Delete-missing stages history first and moves nodes last so failures remain retryable.
+now_del=$(date +%s)
+mkdir -p "$root/score-del/history" "$root/state-del"
+hf_del="$root/score-del/history/$(date -r "$now_del" '+%Y-%m-%d' 2>/dev/null || date -d "@$now_del" '+%Y-%m-%d').tsv"
+printf 'keep\tu1\t10.0.0.20\t443\tKeep\t1\t1\t%s\tvless\tcfg\t测试配置\tp1\n' "$now_del" > "$root/score-del/nodes.tsv"
+printf 'drop\tu2\t10.0.0.21\t443\tDrop\t1\t0\t%s\tvless\tcfg\t测试配置\tp2\n' "$now_del" >> "$root/score-del/nodes.tsv"
+printf '%s\t10.0.0.20\t3\t100\t0\t0\tcfg\n%s\t10.0.0.21\t0\t-\t1\t2\tcfg\n' "$now_del" "$now_del" > "$hf_del"
+if [ "$(id -u)" -ne 0 ]; then
+ chmod 000 "$hf_del"
+ if SB_SCORE_DIR="$root/score-del" SB_STATE="$root/state-del" sh "$score" delete-missing > "$root/result"; then
+  chmod 600 "$hf_del"
+  echo 'delete-missing succeeded with unreadable history' >&2; exit 1
+ fi
+ grep -q '清理失败' "$root/result"
+ chmod 600 "$hf_del"
+ python3 - "$root/score-del/nodes.tsv" "$hf_del" <<'PY'
+import pathlib, sys
+assert len(pathlib.Path(sys.argv[1]).read_text().splitlines()) == 2
+assert len(pathlib.Path(sys.argv[2]).read_text().splitlines()) == 2
+PY
+fi
+SB_SCORE_DIR="$root/score-del" SB_STATE="$root/state-del" sh "$score" delete-missing | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["deleted"] == 1, d'
+python3 - "$root/score-del/nodes.tsv" "$hf_del" <<'PY'
+import pathlib, sys
+nodes = pathlib.Path(sys.argv[1]).read_text().splitlines()
+hist = pathlib.Path(sys.argv[2]).read_text().splitlines()
+assert len(nodes) == 1 and nodes[0].split('\t')[2] == '10.0.0.20', nodes
+assert len(hist) == 1 and hist[0].split('\t')[1] == '10.0.0.20', hist
+PY
+[ -z "$(find "$root/score-del" -maxdepth 1 -name '.delete.*' -print)" ]
+
 # Prune history files older than 30 days.
 : > "$root/score/history/2000-01-01.tsv"
 sh "$score" run >/dev/null
@@ -667,7 +706,7 @@ PY
 # Metadata cache signatures include the config id and content digest.
 mkdir -p "$root/data4/configs" "$root/state4" "$root/score4"
 "$SB_UCI" set singbox.cfg4a.name='配置甲4'
-"$SB_UCI" set singbox.cfg4b.name='配置乙4'
+"$SB_UCI" set singbox.cfg4b.name='配置\乙4'
 python3 - <<'PY'
 import json, os, pathlib
 root = pathlib.Path(os.environ['MOCK_ROOT'])
@@ -709,6 +748,13 @@ root = pathlib.Path(os.environ['MOCK_ROOT'])
 rows = [line.split('\t') for line in (root / 'score4/nodes.tsv').read_text().splitlines()]
 cfg_b = [r for r in rows if r[9] == 'cfg4b']
 assert len(cfg_b) == 1 and cfg_b[0][4] == 'Z-1' and cfg_b[0][6] == '1', rows
+PY
+SB_BASE="$root/data4" SB_STATE="$root/state4" SB_SCORE_DIR="$root/score4" sh "$score" data 86400 > "$root/data4.json"
+python3 - "$root/data4.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+n = next(x for x in d['nodes'] if x['server'] == '10.0.0.11')
+assert n['config_name'] == '配置\\乙4', n
 PY
 
 echo 'Score tests passed'

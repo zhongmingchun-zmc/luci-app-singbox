@@ -254,29 +254,64 @@ release_store_lock() {
  fi
 }
 
-ctl_lock_mtime() {
- stat -c '%Y' "$STATE/lock" 2>/dev/null || stat -f '%m' "$STATE/lock" 2>/dev/null || :
+ctl_path_mtime() {
+ stat -c '%Y' "$1" 2>/dev/null || stat -f '%m' "$1" 2>/dev/null || :
+}
+ctl_lock_release() {
+ rm -f "$STATE/lock/pid" 2>/dev/null || :
+ rmdir "$STATE/lock" 2>/dev/null || :
+}
+ctl_lock_fresh_empty() {
+ [ -d "$STATE/lock" ] && [ ! -s "$STATE/lock/pid" ] || return 1
+ clm=$(ctl_path_mtime "$STATE/lock"); cln=$(date +%s)
+ case "$clm" in
+  ''|*[!0-9]*) return 0;;
+  *) [ $((cln - clm)) -lt 2 ];;
+ esac
 }
 ctl_lock_active() {
  [ -d "$STATE/lock" ] || return 1
  clp=$(cat "$STATE/lock/pid" 2>/dev/null || :)
  case "$clp" in
   ''|*[!0-9]*)
-   if [ -z "$clp" ]; then
-    clm=$(ctl_lock_mtime); cln=$(date +%s)
-    case "$clm" in
-     ''|*[!0-9]*) return 0;;
-     *) [ $((cln - clm)) -lt 2 ] && return 0;;
-    esac
-   fi
-   rm -f "$STATE/lock/pid" 2>/dev/null || :
-   rmdir "$STATE/lock" 2>/dev/null || :
+   [ -z "$clp" ] && ctl_lock_fresh_empty && return 0
    return 1;;
  esac
- if kill -0 "$clp" 2>/dev/null; then return 0; fi
- rm -f "$STATE/lock/pid" 2>/dev/null || :
- rmdir "$STATE/lock" 2>/dev/null || :
+ kill -0 "$clp" 2>/dev/null && return 0
  return 1
+}
+ctl_lock_reap() {
+ [ -d "$STATE/lock" ] || return 1
+ ctl_lock_guard=$STATE/.lock-reap
+ if ! mkdir "$ctl_lock_guard" 2>/dev/null; then
+  ctl_gr_pid=$(cat "$ctl_lock_guard/pid" 2>/dev/null || :)
+  ctl_gr_stale=0
+  case "$ctl_gr_pid" in ''|*[!0-9]*) ctl_gr_stale=1;; *) kill -0 "$ctl_gr_pid" 2>/dev/null || ctl_gr_stale=1;; esac
+  if [ "$ctl_gr_stale" = 1 ]; then
+   ctl_gr_m=$(ctl_path_mtime "$ctl_lock_guard"); ctl_gr_n=$(date +%s)
+   case "$ctl_gr_m" in
+    ''|*[!0-9]*) :;;
+    *) [ $((ctl_gr_n - ctl_gr_m)) -lt 2 ] || { rm -f "$ctl_lock_guard/pid" 2>/dev/null || :; rmdir "$ctl_lock_guard" 2>/dev/null || :; };;
+   esac
+  fi
+  return 1
+ fi
+ printf '%s\n' "$$" > "$ctl_lock_guard/pid"
+ if ctl_lock_busy; then
+  rm -f "$ctl_lock_guard/pid" 2>/dev/null || :
+  rmdir "$ctl_lock_guard" 2>/dev/null || :
+  return 1
+ fi
+ [ ! -d "$STATE/lock" ] || ctl_lock_release
+ rm -f "$ctl_lock_guard/pid" 2>/dev/null || :
+ rmdir "$ctl_lock_guard" 2>/dev/null || :
+ return 0
+}
+ctl_lock_busy() {
+ ctl_lock_active && return 0
+ [ -d "$STATE/lock" ] || return 1
+ ctl_lock_reap >/dev/null 2>&1 || :
+ ctl_lock_active
 }
 acquire_ctl_lock() {
  mkdir -p "$STATE" 2>/dev/null || :
@@ -285,7 +320,7 @@ acquire_ctl_lock() {
   CTL_LOCKED=1
   return 0
  fi
- ctl_lock_active && return 1
+ ctl_lock_busy && return 1
  mkdir "$STATE/lock" 2>/dev/null || return 1
  printf '%s\n' "$$" > "$STATE/lock/pid"
  CTL_LOCKED=1
@@ -293,8 +328,7 @@ acquire_ctl_lock() {
 }
 release_ctl_lock() {
  if [ "$CTL_LOCKED" = 1 ]; then
-  rm -f "$STATE/lock/pid" 2>/dev/null || :
-  rmdir "$STATE/lock" 2>/dev/null || :
+  ctl_lock_release
   CTL_LOCKED=0
  fi
 }
@@ -542,8 +576,9 @@ refresh_nodes_inner() {
   printf 'CAND\n'
   cat "$rn_tmp/cand.tsv"
  } > "$rn_tmp/sync.in"
- awk -F '\t' -v now="$(now_epoch)" -v outnodes="$rn_tmp/nodes.new" -v outpresent="$rn_tmp/present.tsv" -v cur_cid="$rn_cid" -v cur_cname="$rn_cname" '
+ RN_CNAME="$rn_cname" awk -F '\t' -v now="$(now_epoch)" -v outnodes="$rn_tmp/nodes.new" -v outpresent="$rn_tmp/present.tsv" -v cur_cid="$rn_cid" '
   function jesc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/\r/, "\\r", s); gsub(/\t/, "\\t", s); return s }
+  BEGIN { cur_cname = ENVIRON["RN_CNAME"] }
   $0 == "OLD" { mode = 1; next }
   $0 == "CAND" { mode = 2; next }
   NF == 0 { next }
@@ -667,7 +702,7 @@ run_round() {
   fail '测速正在进行中'
  fi
  install_run_traps
- if ctl_lock_active; then
+ if ctl_lock_busy; then
   [ "$rr_mode" = scheduled ] && exit 0
   fail_round '配置操作进行中，请稍后重试'
  fi
@@ -778,7 +813,7 @@ cmd_run_async() {
  ensure_dirs
  [ "$(score_enabled)" = 1 ] || fail '节点评分已关闭，请先开启总开关'
  [ -n "$(running_pid)" ] || fail '内核未运行'
- ctl_lock_active && fail '配置操作进行中，请稍后重试'
+ ctl_lock_busy && fail '配置操作进行中，请稍后重试'
  lock_busy && fail '测速正在进行中'
  load_probe_api || fail '测速实例未就绪，请重启 SingBox 服务'
  ( "$0" run >"$STATE/score.worker.log" 2>&1 </dev/null & )
@@ -798,7 +833,7 @@ EOF
 cmd_sync() {
  ensure_dirs
  [ -n "$(running_pid)" ] || fail '内核未运行'
- ctl_lock_active && fail '配置操作进行中，请稍后重试'
+ ctl_lock_busy && fail '配置操作进行中，请稍后重试'
  load_probe_api || fail '测速实例未就绪，请重启 SingBox 服务'
  acquire_store_lock || fail '存储繁忙，请稍后重试'
  install_run_traps
@@ -812,13 +847,14 @@ cmd_sync() {
 
 cmd_delete_missing() {
  ensure_dirs
+ ctl_lock_busy && fail '配置操作进行中，请稍后重试'
  if [ ! -f "$NODES" ] || [ ! -s "$NODES" ]; then
   printf '{"ok":true,"deleted":0}\n'
   return 0
  fi
  acquire_store_lock || fail '存储繁忙，请稍后重试'
  install_run_traps
- TMP_RUN="$STATE/score.tmp.$$"
+ TMP_RUN="$SCORE_DIR/.delete.$$"
  mkdir "$TMP_RUN" 2>/dev/null || fail '创建临时目录失败'
  dm_cid=$(running_id)
  awk -F '\t' -v cid="$dm_cid" '$7 + 0 == 0 { c = (NF >= 12 && $10 != "" ? $10 : cid); print c "\t" $3 }' "$NODES" > "$TMP_RUN/del.srv"
@@ -826,13 +862,16 @@ cmd_delete_missing() {
  [ -n "$dm_n" ] || dm_n=0
  if [ "$dm_n" -gt 0 ]; then
   awk -F '\t' '$7 + 0 == 1' "$NODES" > "$TMP_RUN/nodes.new" || fail '清理失败'
-  mv -f "$TMP_RUN/nodes.new" "$NODES" || fail '清理失败'
   for f in "$HIST_DIR"/20*.tsv; do
    [ -f "$f" ] || continue
-   awk -F '\t' -v cid="$dm_cid" 'NR == FNR { del[$1 SUBSEP $2] = 1; next } { c = (NF >= 7 && $7 != "" ? $7 : cid); if (!((c SUBSEP $2) in del)) print }' "$TMP_RUN/del.srv" "$f" > "$TMP_RUN/hist.new" || continue
-   mv -f "$TMP_RUN/hist.new" "$f" || continue
-   [ -s "$f" ] || rm -f "$f"
+   awk -F '\t' -v cid="$dm_cid" 'NR == FNR { del[$1 SUBSEP $2] = 1; next } { c = (NF >= 7 && $7 != "" ? $7 : cid); if (!((c SUBSEP $2) in del)) print }' "$TMP_RUN/del.srv" "$f" > "$TMP_RUN/hist.new" 2>/dev/null || fail '清理失败'
+   if [ -s "$TMP_RUN/hist.new" ]; then
+    mv -f "$TMP_RUN/hist.new" "$f" || fail '清理失败'
+   else
+    rm -f "$f" "$TMP_RUN/hist.new" || fail '清理失败'
+   fi
   done
+  mv -f "$TMP_RUN/nodes.new" "$NODES" || fail '清理失败'
   rm -f "$STATE"/score.cache.* 2>/dev/null || :
  fi
  printf '{"ok":true,"deleted":%s}\n' "$dm_n"
@@ -845,11 +884,13 @@ cmd_test_node() {
  ensure_dirs
  [ "$(score_enabled)" = 1 ] || fail '节点评分已关闭，请先开启总开关'
  [ -n "$(running_pid)" ] || fail '内核未运行'
- ctl_lock_active && fail '配置操作进行中，请稍后重试'
+ ctl_lock_busy && fail '配置操作进行中，请稍后重试'
  load_probe_api || fail '测速实例未就绪，请重启 SingBox 服务'
  [ -f "$NODES" ] && [ -s "$NODES" ] || fail '节点不存在或已失效'
- tn_name=$(awk -F '\t' -v s="$tn_srv" '$3 == s && $7 + 0 == 1 { print $5; exit }' "$NODES" 2>/dev/null || :)
+ tn_name=$(TN_SRV="$tn_srv" awk -F '\t' 'BEGIN { s = ENVIRON["TN_SRV"] } $3 == s && $7 + 0 == 1 { print $5; exit }' "$NODES" 2>/dev/null || :)
  [ -n "$tn_name" ] || fail '节点不存在或已失效'
+ tn_probe=$(TN_SRV="$tn_srv" awk -F '\t' 'BEGIN { s = ENVIRON["TN_SRV"] } $3 == s && $7 + 0 == 1 { print $12; exit }' "$NODES" 2>/dev/null || :)
+ [ -n "$tn_probe" ] || fail '节点数据已过期，请先同步节点'
  prune_runtime_files
  if grep -F -x -q "$tn_srv" "$ACTIVE_DIR"/* 2>/dev/null; then
   printf '{"ok":true,"started":false}\n'
@@ -863,8 +904,8 @@ cmd_test_one() {
  to_srv=${1:-}
  [ -n "$to_srv" ] || exit 0
  ensure_dirs
- ctl_lock_active && exit 0
- to_info=$(awk -F '\t' -v s="$to_srv" '$3 == s && $7 + 0 == 1 { print $10 "|" $12; exit }' "$NODES" 2>/dev/null || :)
+ ctl_lock_busy && exit 0
+ to_info=$(TO_SRV="$to_srv" awk -F '\t' 'BEGIN { s = ENVIRON["TO_SRV"] } $3 == s && $7 + 0 == 1 { print $10 "|" $12; exit }' "$NODES" 2>/dev/null || :)
  to_cid=${to_info%%|*}
  to_probe=${to_info#*|}
  [ "$to_info" != "$to_cid" ] && [ -n "$to_probe" ] || exit 0
@@ -884,7 +925,7 @@ cmd_test_one() {
  load_probe_api || exit 1
  to_line=$(probe_node "$to_srv" "$to_probe")
  [ "$?" -eq 0 ] || exit 1
- ctl_lock_active && exit 1
+ ctl_lock_busy && exit 1
  to_ts=$(now_epoch)
  if acquire_store_lock; then
   to_day=$(epoch_date "$to_ts")
@@ -1003,8 +1044,9 @@ cmd_data() {
   [ -f "$f" ] && set -- "$@" "$f"
  done
  out="$STATE/score.data.$$"
- awk -F '\t' -v now="$dt_now" -v range="$dt_range" -v bucket="$dt_bucket" -v cur_cfg="$dt_cfg" -v cur_cid="$dt_rid" '
+ DT_CFG="$dt_cfg" awk -F '\t' -v now="$dt_now" -v range="$dt_range" -v bucket="$dt_bucket" -v cur_cid="$dt_rid" '
   function jesc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/\r/, "\\r", s); gsub(/\t/, "\\t", s); return s }
+  BEGIN { cur_cfg = ENVIRON["DT_CFG"] }
   FNR == NR {
    if (NF < 1) next
    n++
@@ -1113,7 +1155,7 @@ case "$ACTION" in
  scheduled)
   [ "$(score_enabled)" = 1 ] || exit 0
   [ -n "$(running_pid)" ] || exit 0
-  ctl_lock_active && exit 0
+  ctl_lock_busy && exit 0
   lock_busy && exit 0
   load_probe_api || exit 0
   run_round scheduled;;
@@ -1125,7 +1167,7 @@ case "$ACTION" in
   [ "$(score_enabled)" = 1 ] || exit 0
   ps_i=0
   while [ "$ps_i" -lt 20 ]; do
-   if ! ctl_lock_active; then
+   if ! ctl_lock_busy; then
     "$0" sync >/dev/null 2>&1 && exit 0
    fi
    sleep 1
