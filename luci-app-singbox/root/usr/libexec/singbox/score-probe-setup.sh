@@ -11,7 +11,8 @@ PROBE_PORT=${SB_PROBE_PORT:-19090}
 CORE=${SB_CORE:-/usr/bin/sing-box}
 UC=${SB_UC:-/usr/bin/ucode}
 PROBE_UC=${SB_PROBE_UC:-/usr/libexec/singbox/score-probe.uc}
-CURL=${SB_CURL:-curl}
+UCI=${SB_UCI:-uci}
+DEFAULT_URL='http://www.gstatic.com/generate_204'
 
 mode=prepare
 case "${1:-}" in
@@ -45,8 +46,8 @@ if [ "$mode" = ready ]; then
  pi=0
  while [ "$pi" -lt 15 ]; do
   pending_matches || exit 1
-  pbody=$("$CURL" -fsS -m 2 -H "Authorization: Bearer $psecret" "$purl/version" 2>/dev/null) || pbody=''
-  if printf '%s' "$pbody" | grep -q '"version"'; then
+  pbody=$(BOX_API_URL="$purl" BOX_API_SECRET="$psecret" "$CORE" api version 2>/dev/null) || pbody=''
+  if printf '%s' "$pbody" | grep -q '[0-9]'; then
    pending_matches || exit 1
    chmod 600 "$PROBE_PENDING" 2>/dev/null || :
    mv -f "$PROBE_PENDING" "$PROBE_API" && exit 0
@@ -77,8 +78,20 @@ esac
 [ -n "$secret" ] || exit 1
 
 listen="127.0.0.1:$PROBE_PORT"
+probe_url=$("$UCI" -q get singbox.score.url 2>/dev/null || :)
+case "$probe_url" in
+ http://?*|https://?*) :;;
+ *) probe_url=$DEFAULT_URL;;
+esac
+if [ ${#probe_url} -gt 512 ] || printf '%s' "$probe_url" | LC_ALL=C grep -q '[[:space:][:cntrl:]]'; then
+ probe_url=$DEFAULT_URL
+fi
+probe_host=${probe_url#*://}
+probe_host=${probe_host%%[/?#]*}
+[ -n "$probe_host" ] || probe_url=$DEFAULT_URL
+
 tmpcfg="$PROBE_DIR/config.json.tmp"
-if ! "$UC" "$PROBE_UC" "$cfg" "$tmpcfg" "$secret" "$listen" >/dev/null 2>&1; then
+if ! "$UC" "$PROBE_UC" "$cfg" "$tmpcfg" "$secret" "$listen" "$probe_url" "$PROBE_PORT" >/dev/null 2>&1; then
  rm -f "$tmpcfg" 2>/dev/null || :
  exit 1
 fi

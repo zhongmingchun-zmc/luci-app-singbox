@@ -11,7 +11,18 @@ if grep -q 'control.sh restart' "$repo/packaging/install.sh"; then echo 'install
 if grep -q 'control.sh start' "$repo/luci-app-singbox/Makefile"; then echo 'package scripts must not start core' >&2; exit 1; fi
 grep -q 'score.sh post-start' "$repo/luci-app-singbox/root/usr/libexec/singbox/run.sh" || { echo 'kernel start must trigger score sync' >&2; exit 1; }
 if grep -q 'API_BASE/proxies/.*/delay' "$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh"; then echo 'scoring must not call main proxy delay API' >&2; exit 1; fi
-grep -q 'PROBE_API_BASE/group/' "$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh" || { echo 'scoring must use isolated probe group delay' >&2; exit 1; }
+[ -f "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe-api.uc" ]
+grep -q '"$PROBE_API_UC" await' "$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh" || { echo 'scoring must use native API future await' >&2; exit 1; }
+grep -q 'SubscribeGroups' "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe-api.uc" || { echo 'native API future must read probe results' >&2; exit 1; }
+grep -q "type: 'api'" "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe.uc" || { echo 'probe config must expose native API service' >&2; exit 1; }
+if grep -q 'clash_api' "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe.uc"; then echo 'probe config must not use Clash API' >&2; exit 1; fi
+grep -q 'tolerance: 65535' "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe.uc" || { echo 'probe URLTest groups must use large tolerance' >&2; exit 1; }
+grep -q 'singbox.score.url' "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe-setup.sh" || { echo 'probe setup must read scoring URL at startup' >&2; exit 1; }
+grep -q 'DEFAULT_URL=.http://www.gstatic.com/generate_204.' "$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh" || { echo 'default scoring URL must be http 204' >&2; exit 1; }
+grep -q '"update_restart":{}' "$repo/luci-app-singbox/root/usr/libexec/rpcd/singbox" || { echo 'rpc must expose update_restart' >&2; exit 1; }
+grep -q 'update_restart) "$CTL" update-restart' "$repo/luci-app-singbox/root/usr/libexec/rpcd/singbox" || { echo 'rpc must dispatch update_restart' >&2; exit 1; }
+grep -q '"update_restart"' "$repo/luci-app-singbox/root/usr/share/rpcd/acl.d/luci-app-singbox.json" || { echo 'acl must allow update_restart' >&2; exit 1; }
+if grep -q "E('select'" "$repo/luci-app-singbox/htdocs/luci-static/resources/view/singbox/overview.js"; then echo 'native selects must not be used in the overview UI' >&2; exit 1; fi
 grep -q 'auto_redirect_output_mark' "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe.uc" || { echo 'probe config must derive TUN bypass mark' >&2; exit 1; }
 grep -q '0x2024' "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe.uc" || { echo 'probe config must default TUN bypass mark to 0x2024' >&2; exit 1; }
 [ -f "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe-setup.sh" ]

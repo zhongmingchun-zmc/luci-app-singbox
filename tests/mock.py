@@ -89,7 +89,24 @@ elif name == 'ubus':
         instances['score_probe'] = {'pid': int((root / 'probe-pid').read_text().strip())}
     print(json.dumps({'singbox': {'instances': instances}}))
 elif name == 'sing-box':
-    if sys.argv[1] == 'version':
+    if sys.argv[1] == 'api':
+        if (root / 'probe-down').exists():
+            sys.exit(7)
+        args = sys.argv[2:]
+        secret = os.environ.get('BOX_API_SECRET', '')
+        if '--secret' in args:
+            idx = args.index('--secret')
+            secret = args[idx + 1] if idx + 1 < len(args) else ''
+        expected = os.environ.get('MOCK_PROBE_SECRET', 'test-secret')
+        if expected and secret != expected:
+            sys.exit(1)
+        if 'version' in args:
+            print('1.14.10')
+            sys.exit(0)
+        if 'group' in args and 'urltest' in args:
+            sys.exit(0)
+        sys.exit(1)
+    elif sys.argv[1] == 'version':
         print('sing-box version 1.14.10')
     elif sys.argv[1] == 'check':
         path = pathlib.Path(sys.argv[sys.argv.index('-c') + 1])
@@ -139,6 +156,46 @@ elif name == 'init':
         (root / 'enabled').unlink(missing_ok=True)
     else:
         sys.exit(1)
+elif name == 'ucode':
+    args = sys.argv[1:]
+    if len(args) < 6 or args[1] != 'await':
+        sys.exit(3)
+    if (root / 'probe-down').exists():
+        sys.exit(3)
+    secret = args[3]
+    expected = os.environ.get('MOCK_PROBE_SECRET', 'test-secret')
+    if expected and secret != expected:
+        sys.exit(3)
+    node = unquote(args[4])
+    delays_file = root / 'clash' / 'delays.json'
+    mapping = json.loads(delays_file.read_text()) if delays_file.exists() else {}
+    seq = mapping.get(node)
+    if seq is None:
+        sys.exit(3)
+    calls_file = root / 'clash' / 'delay-calls.json'
+    with open(root / 'clash' / 'delay-calls.lock', 'w') as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        calls = json.loads(calls_file.read_text()) if calls_file.exists() else {}
+        idx = calls.get(node, 0)
+        calls[node] = idx + 3
+        calls_file.write_text(json.dumps(calls))
+        fcntl.flock(lock_file, fcntl.LOCK_UN)
+    values = [seq[(idx + i) % len(seq)] for i in range(3)] if isinstance(seq, list) and seq else [seq, seq, seq]
+    if any(value in ('drop', 'auth') for value in values):
+        sys.exit(3)
+    if any(value == 'slow' for value in values):
+        time.sleep(2)
+        values = [100 if value == 'slow' else value for value in values]
+    tokens = []
+    for value in values:
+        if value == 'timeout':
+            tokens.append('T')
+        elif isinstance(value, int):
+            tokens.append(str(value) if value > 0 else 'F')
+        else:
+            tokens.append('F')
+    print(' '.join(tokens))
+    sys.exit(0)
 elif name == 'curl':
     args = sys.argv[1:]
     url = next((a for a in args if a.startswith('http://') or a.startswith('https://')), '')

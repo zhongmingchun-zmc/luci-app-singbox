@@ -202,6 +202,43 @@ python3 -c 'import json; d=json.load(open("'$root'/uci.json")); assert d["main.a
 python3 -c 'import json; d=json.load(open("'$root'/uci.json")); assert d["main.active_config"] == "home" and d["main.auto_update"] == "0" and d["main.update_cron"] == "0 5 * * *" and d["main.startup_delay"] == "20" and d["main.panel_url"] == "" and d["main.boot"] == "1"'
 [ -f "$root/enabled" ]
 "$ctl" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["state"] == "running" and d["actual"] == "home"'
+
+# Update current subscription and restart with the fresh config.
+printf '{"updated_by_restart":true}\n' > "$root/download.json"
+before=$(cat "$root/restart-count")
+"$ctl" update-restart > "$root/result"
+python3 - "$root/result" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] and d["message"] == "更新配置文件并重启内核成功", d
+PY
+[ "$(cat "$root/restart-count")" -eq "$((before + 1))" ]
+"$ctl" view home | python3 -c 'import json,sys; assert json.load(sys.stdin)["content"] == "{\"updated_by_restart\":true}\n"'
+"$ctl" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["state"] == "running" and d["actual"] == "home"'
+
+# Invalid config or download failure must not restart the kernel or replace the file.
+printf 'broken' > "$root/download.json"
+before=$(cat "$root/restart-count")
+if "$ctl" update-restart > "$root/result"; then echo 'invalid update-restart succeeded' >&2; exit 1; fi
+grep -q '"error":"更新配置文件失败"' "$root/result"
+[ "$(cat "$root/restart-count")" -eq "$before" ]
+"$ctl" view home | python3 -c 'import json,sys; assert json.load(sys.stdin)["content"] == "{\"updated_by_restart\":true}\n"'
+printf '{"never_written":true}\n' > "$root/download.json"
+: > "$root/curl-fail"
+if "$ctl" update-restart > "$root/result"; then echo 'failed download update-restart succeeded' >&2; exit 1; fi
+unlink "$root/curl-fail"
+grep -q '"error":"更新配置文件失败"' "$root/result"
+[ "$(cat "$root/restart-count")" -eq "$before" ]
+"$ctl" view home | python3 -c 'import json,sys; assert json.load(sys.stdin)["content"] == "{\"updated_by_restart\":true}\n"'
+
+# Local files cannot be updated, and no restart is attempted.
+"$SB_UCI" set singbox.main.active_config=localtest
+before=$(cat "$root/restart-count")
+if "$ctl" update-restart > "$root/result"; then echo 'local update-restart succeeded' >&2; exit 1; fi
+grep -q '"error":"当前配置为本地文件，无法更新配置并重启"' "$root/result"
+[ "$(cat "$root/restart-count")" -eq "$before" ]
+"$SB_UCI" set singbox.main.active_config=home
+
 "$ctl" save home 0 '0 5 * * *' 20 '' 1 1 | grep -q '"ok":true'
 [ "$("$SB_UCI" -q get singbox.score.enabled)" = 1 ]
 grep -q '^\* \* \* \* \* /usr/libexec/singbox/score.sh scheduled .*# singbox-score-managed$' "$root/crontab"

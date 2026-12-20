@@ -55,6 +55,7 @@ function* walk(node) {
   yield node;
   for (const child of (node.children || [])) yield* walk(child);
 }
+const findCustomSelect = (root, name) => [...walk(root)].find(node => node.attrs && node.attrs['data-singbox-select'] === name);
 
 const headEl = mkEl('head');
 const bodyEl = mkEl('body');
@@ -155,6 +156,8 @@ if (!textOf(rowB).includes('节点已失效')) throw new Error('missing badge mi
 const metaB = [...walk(rowB)].find(node => String((node.attrs || {}).class || '') === 'singbox-score-node-meta');
 if (!metaB || !textOf(metaB).includes('10.0.0.2:443') || !textOf(metaB).includes('节点已失效')) throw new Error('missing badge should be inline with server:port');
 if (!textOf(source).includes('最新测速延迟')) throw new Error('latest latency column label missing');
+if (!source.includes('const createSelect =') || !source.includes('.singbox-select-menu{position:fixed;')) throw new Error('custom select popup missing');
+if (!source.includes("'更新配置并重启'") || !source.includes('methods.update_restart')) throw new Error('update-restart dashboard control missing');
 if (!source.includes('singbox-score-spinner') || !source.includes('singbox-score-filter-btn:focus')) throw new Error('spinner or filter button css missing');
 if (!source.includes('#singbox-score-table th,#singbox-score-table td{padding:7px 6px !important;vertical-align:middle !important;text-align:center}') || !source.includes("'class':'singbox-score-sort-wrap'") || !source.includes('.singbox-score-sort{position:absolute;left:calc(100% + 3px);')) throw new Error('score column headers and values should share the same center line');
 if (!source.includes('#singbox-toast-wrap{position:fixed;left:0;right:0;top:34vh;transform:translateY(-50%);') || source.includes('#singbox-toast-wrap{position:fixed;inset:0;')) throw new Error('toast should sit at the tab row height');
@@ -307,7 +310,7 @@ instance.renderScoreTable();
 
 instance.renderScoreStatus({
   ok: true, available: true, running: 0, done: 0, total: 0, error: '', last_round: now,
-  enabled: 1, url: 'https://www.gstatic.com/generate_204', timeout_ms: 2000, interval_sec: 60, threads: 2,
+  enabled: 1, url: 'http://www.gstatic.com/generate_204', timeout_ms: 2000, interval_sec: 60, threads: 2,
   total_nodes: 2, present_nodes: 1, missing_nodes: 1
 });
 if (instance.scoreRunBtn.disabled) throw new Error('run button should be enabled');
@@ -391,14 +394,14 @@ if (!String(footer.children[2].attrs.class || '').includes('cbi-button-save')) t
 for (const b of footer.children) {
   if (String(b.style.cssText || '').includes('height:') || String(b.style.cssText || '').includes('font-size:')) throw new Error('settings buttons should not override luci size/font');
 }
-const modalSelect = [...walk(modal.content[0])].find(node => node.tagName === 'SELECT');
+const modalSelect = findCustomSelect(modal.content[0], 'score-interval');
 if (!modalSelect || modalSelect.value !== '900') throw new Error('interval select initial value wrong: ' + (modalSelect && modalSelect.value));
-const optionValues = (modalSelect.children || []).map(node => String(node.attrs && node.attrs.value != null ? node.attrs.value : node.value));
+const optionValues = (modalSelect.options || []).map(item => String(item.value));
 if (!optionValues.includes('15') || !optionValues.includes('30')) throw new Error('15s/30s interval options missing');
 const modalInputs = [...walk(modal.content[0])].filter(node => node.tagName === 'INPUT');
 if (modalInputs[0].value !== 'https://example.com/x' || modalInputs[1].value !== '9000' || modalInputs[2].value !== '4') throw new Error('settings initial values wrong');
 footer.children[0].attrs.click();
-if (modalInputs[0].value !== 'https://www.gstatic.com/generate_204' || modalInputs[1].value !== '2000' || modalInputs[2].value !== '1') throw new Error('restore defaults failed');
+if (modalInputs[0].value !== 'http://www.gstatic.com/generate_204' || modalInputs[1].value !== '2000' || modalInputs[2].value !== '1') throw new Error('restore defaults failed');
 if (modalSelect.value !== '60') throw new Error('restore default interval failed');
 
 const stepper = instance.buildScoreThreadsStepper(2);
@@ -563,11 +566,11 @@ async function runAsyncTests() {
   modal = null;
   instance.scoreStatus = { ok: true, available: true, enabled: 1, url: 'https://example.com/x', timeout_ms: 9000, interval_sec: 900, threads: 4, total_nodes: 1, present_nodes: 1, missing_nodes: 0 };
   instance.openScoreSettings();
-  const settingsSelect = [...walk(modal.content[0])].find(node => node.tagName === 'SELECT');
+  const settingsSelect = findCustomSelect(modal.content[0], 'score-interval');
   settingsSelect.value = '15';
   const settingsInputs = [...walk(modal.content[0])].filter(node => node.tagName === 'INPUT');
   rpcHandlers.score_save_settings = async (...args) => { savedArgs = args; return { ok: true }; };
-  rpcHandlers.score_status = async () => ({ ok: true, available: true, enabled: 1, url: 'https://example.com/x', timeout_ms: 9000, interval_sec: 15, threads: 4, total_nodes: 1, present_nodes: 1, missing_nodes: 0 });
+  rpcHandlers.score_status = async () => ({ ok: true, available: true, enabled: 1, url: 'http://example.com/204', timeout_ms: 9000, interval_sec: 15, threads: 4, total_nodes: 1, present_nodes: 1, missing_nodes: 0 });
   settingsInputs[0].value = 'not-a-url';
   modal.content[1].children[2].attrs.click();
   await new Promise(resolve => setImmediate(resolve));
@@ -577,7 +580,12 @@ async function runAsyncTests() {
   modal.content[1].children[2].attrs.click();
   await new Promise(resolve => setImmediate(resolve));
   if (!savedArgs || savedArgs[1] !== 'http://example.com/204' || savedArgs[3] !== 15) throw new Error('settings should accept http url and save interval seconds: ' + JSON.stringify(savedArgs));
-  if (instance.lastToast.message !== '保存成功' || instance.lastToast.type !== 'success') throw new Error('settings save toast wrong');
+  if (instance.lastToast.message !== '测速 URL 已保存，需重启 SingBox 后生效' || instance.lastToast.type !== 'success') throw new Error('settings url change toast wrong');
+  modal = null;
+  instance.openScoreSettings();
+  modal.content[1].children[2].attrs.click();
+  await new Promise(resolve => setImmediate(resolve));
+  if (instance.lastToast.message !== '保存成功' || instance.lastToast.type !== 'success') throw new Error('settings unchanged save toast wrong');
 
   instance.saved = { active_config: 'cfg', auto_update: '0', update_cron: '0 9 * * *', startup_delay: '10', boot: '1', score_enabled: '0' };
   instance.profileSelect = { value: 'cfg' };
@@ -599,6 +607,25 @@ async function runAsyncTests() {
   rpcHandlers.score_data = async () => ({ ok: true, generated_at: now, range: 86400, bucket: 900, last_round: 0, nodes: [] });
   const savedResult = await instance.handleSave();
   if (!savedResult || !savedResult.ok || instance.lastToast.message !== '保存成功' || instance.lastToast.type !== 'success') throw new Error('save toast wrong');
+
+  let updateRestartCalls = 0;
+  instance.busy = false;
+  instance.state = { ok: true, state: 'running', selected: 'cfg', actual: 'cfg' };
+  instance.profiles = [{ id: 'cfg', name: '测试', source: 'local' }];
+  rpcHandlers.update_restart = async () => { updateRestartCalls++; return { ok: false, error: '当前配置为本地文件，无法更新配置并重启' }; };
+  const localRestart = await instance.updateRestart();
+  if (localRestart !== null || updateRestartCalls !== 0 || !instance.lastToast || instance.lastToast.type !== 'error' || !instance.lastToast.message.includes('本地文件')) throw new Error('local config update-restart should be rejected');
+  instance.busy = false;
+  instance.profiles = [{ id: 'cfg', name: '测试', source: 'subscription', url: 'https://example.invalid/sub' }];
+  rpcHandlers.status = async () => ({ ok: true, state: 'running', selected: 'cfg', actual: 'cfg', enabled: 1 });
+  rpcHandlers.profiles = async () => ({ ok: true, profiles: instance.profiles });
+  rpcHandlers.update_restart = async () => { updateRestartCalls++; return { ok: true }; };
+  const okRestart = await instance.updateRestart();
+  if (!okRestart || !okRestart.ok || updateRestartCalls !== 1 || instance.lastToast.message !== '更新配置文件并重启内核成功' || instance.lastToast.type !== 'success') throw new Error('update-restart success toast wrong: ' + JSON.stringify(instance.lastToast));
+  instance.busy = false;
+  rpcHandlers.update_restart = async () => { updateRestartCalls++; return { ok: false, error: '更新配置文件失败' }; };
+  const failRestart = await instance.updateRestart();
+  if (failRestart !== null || updateRestartCalls !== 2 || instance.lastToast.message !== '更新配置文件失败' || instance.lastToast.type !== 'error') throw new Error('update-restart failure toast wrong');
 }
 
 runAsyncTests().then(() => {

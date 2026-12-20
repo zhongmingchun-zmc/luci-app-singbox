@@ -18,16 +18,18 @@ LIVE_DIR=$STATE/score.live
 UCI=${SB_UCI:-uci}
 CRON=${SB_CRON:-/etc/crontabs/root}
 CURL=${SB_CURL:-curl}
+CORE=${SB_CORE:-/usr/bin/sing-box}
+UC=${SB_UC:-/usr/bin/ucode}
+PROBE_API_UC=${SB_PROBE_API_UC:-/usr/libexec/singbox/score-probe-api.uc}
 PROBE_API_FILE=${SB_PROBE_API_FILE:-$STATE/score-probe.api}
 ACTION=${1:-}
 shift || :
 
-DEFAULT_URL='https://www.gstatic.com/generate_204'
+DEFAULT_URL='http://www.gstatic.com/generate_204'
 DEFAULT_TIMEOUT=2000
 DEFAULT_INTERVAL_SEC=60
 DEFAULT_THREADS=1
 RETENTION_DAYS=30
-PROBES=3
 RANGE_DEFAULT=86400
 
 OWN_LOCK=0
@@ -166,18 +168,10 @@ api_curl() {
  fi
 }
 
-probe_curl() {
- if [ -n "${PROBE_API_SECRET:-}" ]; then
-  "$CURL" -H "Authorization: Bearer $PROBE_API_SECRET" "$@"
- else
-  "$CURL" "$@"
- fi
-}
-
 probe_health() {
  [ -n "$PROBE_API_BASE" ] || return 1
- ph_body=$(probe_curl -fsS -m 2 "$PROBE_API_BASE/version" 2>/dev/null) || return 1
- printf '%s' "$ph_body" | grep -q '"version"' || return 1
+ ph_body=$(BOX_API_URL="$PROBE_API_BASE" BOX_API_SECRET="$PROBE_API_SECRET" "$CORE" api version 2>/dev/null) || return 1
+ printf '%s' "$ph_body" | grep -q '[0-9]' || return 1
  return 0
 }
 
@@ -628,39 +622,21 @@ fetch_proxies() {
 
 probe_node() {
  p_server=$1; p_key=$2
- p_group="__sb_probe__$p_key"
  p_ok=0; p_ff=0; p_to=0; p_delays=''
- p_i=1
- while [ "$p_i" -le "$PROBES" ]; do
-  if [ -n "${PROBE_STOP_FILE:-}" ] && [ -f "$PROBE_STOP_FILE" ]; then
-   return 3
-  fi
-  raw=$(probe_curl -sS -m "$CURL_MAX" -G --data-urlencode "url=$TEST_URL" --data-urlencode "timeout=$TEST_TIMEOUT" -w '\n%{http_code} %{time_total}' "$PROBE_API_BASE/group/$p_group/delay" 2>/dev/null) || raw=''
-  p_meta=$(printf '%s\n' "$raw" | tail -n 1)
-  p_body=$(printf '%s\n' "$raw" | sed '$d')
-  p_code=${p_meta%% *}
-  p_el=${p_meta##* }
-  case "$p_code" in ''|000|*[!0-9]*) p_code=000;; esac
-  case "$p_code" in
-   200)
-    p_delay=$(printf '%s' "$p_body" | sed -n 's/.*:[[:space:]]*\([0-9][0-9]*\)[[:space:]]*}[[:space:]]*$/\1/p')
-    if [ -n "$p_delay" ] && [ "$p_delay" -gt 0 ] 2>/dev/null; then
-     p_ok=$((p_ok + 1))
-     p_delays="$p_delays $p_delay"
-    else
-     p_ff=$((p_ff + 1))
-    fi;;
-   503|504)
-    case "$p_el" in ''|*[!0-9.]*) p_el=0;; esac
-    if awk -v t="$p_el" -v ms="$TEST_TIMEOUT" 'BEGIN { exit !(t * 1000 >= ms * 0.7) }'; then
-     p_to=$((p_to + 1))
-    else
-     p_ff=$((p_ff + 1))
-    fi;;
-   *)
-    return 2;;
+ if [ -n "${PROBE_STOP_FILE:-}" ] && [ -f "$PROBE_STOP_FILE" ]; then
+  return 3
+ fi
+ p_res=$("$UC" "$PROBE_API_UC" await "$PROBE_API_BASE" "$PROBE_API_SECRET" "$p_key" "$TEST_TIMEOUT" 2>/dev/null)
+ p_rc=$?
+ [ "$p_rc" -eq 0 ] || return 2
+ for p_tok in $p_res; do
+  case "$p_tok" in
+   F) p_ff=$((p_ff + 1));;
+   T) p_to=$((p_to + 1));;
+   ''|*[!0-9]*) return 2;;
+   0) p_ff=$((p_ff + 1));;
+   *) p_ok=$((p_ok + 1)); p_delays="$p_delays $p_tok";;
   esac
-  p_i=$((p_i + 1))
  done
  if [ "$p_ok" -gt 0 ]; then
   p_median=$(printf '%s\n' $p_delays | sort -n | awk '{ a[NR] = $1 } END { if (NR % 2 == 1) print a[(NR + 1) / 2]; else printf "%d", (a[NR / 2] + a[NR / 2 + 1]) / 2 + 0.5 }')
@@ -704,9 +680,7 @@ run_round() {
  API_BASE=$(clash_base) || fail_round '当前配置未启用 Clash API'
  API_SECRET=$(clash_secret)
  load_probe_api || fail_round '测速实例未就绪，请重启 SingBox 服务'
- TEST_URL=$(score_url)
  TEST_TIMEOUT=$(score_timeout)
- CURL_MAX=$(( (TEST_TIMEOUT + 999) / 1000 + 1 ))
  TMP_RUN="$STATE/score.tmp.$$"
  mkdir "$TMP_RUN" 2>/dev/null || fail_round '创建临时目录失败'
  PROBE_STOP_FILE="$TMP_RUN/abort"
@@ -905,9 +879,7 @@ cmd_test_one() {
  to_probe=${to_info#*|}
  [ "$to_info" != "$to_cid" ] && [ -n "$to_probe" ] || exit 0
  [ -n "$to_cid" ] || to_cid=$(running_id)
- TEST_URL=$(score_url)
  TEST_TIMEOUT=$(score_timeout)
- CURL_MAX=$(( (TEST_TIMEOUT + 999) / 1000 + 1 ))
  mkdir -p "$ACTIVE_DIR" "$LIVE_DIR" 2>/dev/null || exit 0
  to_act="$ACTIVE_DIR/single.$$"
  TO_ACT=$to_act

@@ -31,7 +31,7 @@ json_file_string() {
 }
 ok() { printf '{"ok":true,"message":"%s"}\n' "$(json_quote "$1")"; }
 fail() {
- case "$ACTION" in update|download|import) [ ! -d "$STATE" ] || record "失败：$1";; esac
+ case "$ACTION" in update|update-restart|download|import) [ ! -d "$STATE" ] || record "失败：$1";; esac
  fail_logged=false
  case "$ACTION" in
   logs|trim-logs|log-write|log-clear) :;;
@@ -511,6 +511,27 @@ do_update() {
  stage_download "$(profile "$id" name)" "$url" "$tmp"
  replace_file "$id" "$tmp" "$(profile "$id" name)" subscription "$url" "$restart" update
 }
+do_update_restart() {
+ ensure_selected
+ uname=$(profile "$id" name)
+ [ "$(profile "$id" source)" = subscription ] || fail '当前配置为本地文件，无法更新配置并重启'
+ url=$(profile "$id" url); valid_url "$url" || fail '订阅 URL 无效'
+ tmp=$(mktemp "$CONFIGS/.update.XXXXXX") || fail '空间不足'
+ trap 'rm -f "$tmp"; rmdir "$STATE/lock" 2>/dev/null || :' EXIT HUP INT TERM
+ if ! ( stage_download "$uname" "$url" "$tmp" ) >/dev/null 2>&1; then
+  rm -f "$tmp" 2>/dev/null || :
+  fail '更新配置文件失败'
+ fi
+ if ! ( replace_file "$id" "$tmp" "$uname" subscription "$url" 0 update ) >/dev/null 2>&1; then
+  fail '更新配置文件失败'
+ fi
+ if ! ( restart_internal ) >/dev/null 2>&1; then
+  fail '重启内核失败'
+ fi
+ record '更新并重启成功'
+ log_client info "配置更新并重启成功：$uname"
+ ok '更新配置文件并重启内核成功'
+}
 sync_cron_and_boot() {
  sc_auto=$1; sc_cron=$2; sc_boot=$3
  sc_tmp=$(mktemp "${CRON}.XXXXXX") || fail '无法更新 cron'
@@ -657,6 +678,7 @@ case "$ACTION" in
  list) list_profiles;;
  download) lock; do_download "${1:-}" "${2:-}" "${3:-}" "${4:-0}";;
  update) lock; do_update "${1:-}" 0;;
+ update-restart) lock; do_update_restart;;
  scheduled-update)
   lock; [ -n "$(running_pid)" ] || exit 0
   ensure_selected; [ "$(profile "$id" source)" = subscription ] || exit 0

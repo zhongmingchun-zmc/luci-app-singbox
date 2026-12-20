@@ -7,7 +7,7 @@
 
 const methods = {};
 const params = { view: ['id'], edit: ['id','name','url'], log_write: ['level','message'], log_clear: ['kind'], download: ['id','name','url','replace'], update: ['id'], delete: ['id'], select: ['id','apply'], settings: ['auto','times','delay','panel','boot'], save: ['id','auto','times','delay','panel','boot','score_enabled'], upload_chunk: ['token','data'], upload_finish: ['token','id','name','replace','source','url'], upload_abort: ['token'], score_data: ['range'], score_test_node: ['server'], score_save_settings: ['enabled','url','timeout','interval','threads'] };
-for (const method of ['status','profiles','view','edit','logs','log_write','log_clear','download','update','select','start','stop','restart','delete','settings','save','upload_begin','upload_chunk','upload_finish','upload_abort','score_status','score_data','score_run','score_test_node','score_sync','score_delete_missing','score_save_settings'])
+for (const method of ['status','profiles','view','edit','logs','log_write','log_clear','download','update','update_restart','select','start','stop','restart','delete','settings','save','upload_begin','upload_chunk','upload_finish','upload_abort','score_status','score_data','score_run','score_test_node','score_sync','score_delete_missing','score_save_settings'])
  methods[method] = rpc.declare({ object: 'singbox', method, params: params[method] || [] });
 const LEVELS = ['trace','debug','info','warn','error','fatal','panic'];
 const LEVEL_RANK = Object.fromEntries(LEVELS.map((name, index) => [name, index]));
@@ -31,9 +31,160 @@ const ensureStyle = (id, css) => {
  if (document.getElementById(id)) return;
  const style = E('style', { id }); style.textContent = css; document.head.appendChild(style);
 };
+const SELECT_CSS = '.singbox-select{position:relative;display:inline-block;vertical-align:middle;box-sizing:border-box;min-width:0;max-width:100%}'
+ + '.singbox-select-trigger{display:flex;align-items:center;justify-content:space-between;gap:8px;box-sizing:border-box;width:100%;min-width:0;max-width:100%;margin:0;padding:.5rem .75rem;line-height:1.5rem;color:#8898aa;background:#fff;border:1px solid #dee2e6;border-radius:.25rem;font-family:inherit;font-size:inherit;text-align:left;white-space:nowrap;cursor:pointer;overflow:hidden}'
+ + '.singbox-select-trigger:focus{outline:0;border-color:#5e72e4;box-shadow:0 3px 9px rgba(50,50,9,0),3px 4px 8px rgba(94,114,228,.1)}'
+ + '.singbox-select-text{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+ + '.singbox-select-arrow{flex:0 0 auto;font-size:12px;line-height:1;color:#8898aa}'
+ + '.singbox-select-menu{position:fixed;z-index:2147483400;display:none;box-sizing:border-box;min-width:110px;max-height:min(280px,60vh);overflow-y:auto;-webkit-overflow-scrolling:touch;padding:4px 0;background:#fff;border:1px solid #dee2e6;border-radius:8px;box-shadow:0 10px 24px rgba(15,23,42,.18);font-family:inherit;font-size:14px;line-height:1.4;color:#374151}'
+ + '.singbox-select-option{display:flex;align-items:center;justify-content:space-between;gap:12px;box-sizing:border-box;width:100%;margin:0;padding:10px 14px;border:0;border-radius:0;background:#fff;color:#374151;font-family:inherit;font-size:14px;line-height:1.4;text-align:left;white-space:nowrap;cursor:pointer}'
+ + '.singbox-select-option:active{background:#eef2ff}'
+ + '.singbox-select-option[aria-selected="true"]{background:#3b82f6;color:#fff}'
+ + '.singbox-select-option[aria-selected="true"]:active{background:#2563eb}'
+ + '.singbox-select-option-text{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+ + '.singbox-select-check{flex:0 0 auto;font-weight:700}';
+let activeSelect = null;
+const createSelect = (options, opts) => {
+ opts = opts || {};
+ const wrap = E('div', { 'class':'singbox-select', 'data-singbox-select':opts.name || 'select' });
+ if (opts.style) wrap.style.cssText = opts.style;
+ const labelEl = E('span', { 'class':'singbox-select-text' });
+ const arrowEl = E('span', { 'class':'singbox-select-arrow', 'aria-hidden':'true' }, '▾');
+ const trigger = E('button', { type:'button', 'class':'singbox-select-trigger', 'aria-haspopup':'listbox', 'aria-expanded':'false', click: ev => {
+  if (ev && ev.preventDefault) ev.preventDefault();
+  toggleMenu();
+ } }, [labelEl, arrowEl]);
+ wrap.appendChild(trigger);
+ let items = [];
+ let current = '';
+ let menu = null;
+ let open = false;
+ let docClickHandler = null;
+ let keyHandler = null;
+ let scrollHandler = null;
+ const normalize = list => (list || []).map(item => {
+  if (Array.isArray(item)) return { value:String(item[0] == null ? '' : item[0]), label:String(item[1] == null ? item[0] : item[1]) };
+  if (typeof item === 'string') return { value:item, label:item };
+  return { value:String(item.value == null ? '' : item.value), label:String(item.label == null ? item.value : item.label) };
+ });
+ const syncLabel = () => {
+  const item = items.find(x => x.value === current);
+  labelEl.textContent = item ? item.label : (opts.placeholder || '');
+ };
+ const removeListeners = () => {
+  if (docClickHandler && document.removeEventListener) document.removeEventListener('click', docClickHandler, true);
+  if (keyHandler && document.removeEventListener) document.removeEventListener('keydown', keyHandler, true);
+  if (scrollHandler) {
+   if (document.removeEventListener) document.removeEventListener('scroll', scrollHandler, true);
+   if (typeof window !== 'undefined' && window.removeEventListener) window.removeEventListener('resize', scrollHandler);
+  }
+  docClickHandler = null; keyHandler = null; scrollHandler = null;
+ };
+ const close = () => {
+  if (!open) return;
+  open = false;
+  if (menu) menu.style.display = 'none';
+  trigger.setAttribute('aria-expanded', 'false');
+  removeListeners();
+  if (activeSelect === wrap) activeSelect = null;
+ };
+ const ensureMenu = () => {
+  if (menu) return menu;
+  menu = E('div', { 'class':'singbox-select-menu', role:'listbox' });
+  if (typeof document !== 'undefined' && document.body && document.body.appendChild) document.body.appendChild(menu);
+  return menu;
+ };
+ const renderMenu = () => {
+  const listEl = ensureMenu();
+  listEl.replaceChildren(...items.map(item => {
+   const selected = item.value === current;
+   return E('button', { type:'button', 'class':'singbox-select-option', role:'option', 'aria-selected':selected ? 'true' : 'false', click: ev => {
+    if (ev && ev.preventDefault) ev.preventDefault();
+    if (ev && ev.stopPropagation) ev.stopPropagation();
+    setValue(item.value);
+    close();
+    const change = wrap.onChange || opts.onChange;
+    if (typeof change === 'function') change(current);
+   } }, [
+    E('span', { 'class':'singbox-select-option-text' }, item.label),
+    E('span', { 'class':'singbox-select-check' }, selected ? '✓' : '')
+   ]);
+  }));
+ };
+ const positionMenu = () => {
+  if (!menu || typeof trigger.getBoundingClientRect !== 'function') return;
+  const rect = trigger.getBoundingClientRect();
+  const vw = (typeof window !== 'undefined' && window.innerWidth) || 360;
+  const vh = (typeof window !== 'undefined' && window.innerHeight) || 640;
+  const width = Math.max(rect.width, 110);
+  menu.style.width = width + 'px';
+  menu.style.display = 'block';
+  menu.style.visibility = 'hidden';
+  const menuHeight = Math.min(menu.scrollHeight || 240, 280, vh * 0.6);
+  let top = rect.bottom + 4;
+  if (top + menuHeight > vh - 8 && rect.top - menuHeight - 4 >= 8) top = rect.top - menuHeight - 4;
+  top = Math.max(8, Math.min(top, vh - menuHeight - 8));
+  const left = Math.max(8, Math.min(rect.left, vw - width - 8));
+  menu.style.top = top + 'px';
+  menu.style.left = left + 'px';
+  menu.style.visibility = 'visible';
+ };
+ const openMenu = () => {
+  if (activeSelect && activeSelect !== wrap) activeSelect.close();
+  activeSelect = wrap;
+  open = true;
+  renderMenu();
+  positionMenu();
+  trigger.setAttribute('aria-expanded', 'true');
+  docClickHandler = ev => {
+   const target = ev && ev.target;
+   if ((trigger.contains && trigger.contains(target)) || (menu && menu.contains && menu.contains(target))) return;
+   close();
+  };
+  keyHandler = ev => {
+   if (ev && ev.key === 'Escape') {
+    if (ev.preventDefault) ev.preventDefault();
+    close();
+   }
+  };
+  scrollHandler = ev => {
+   const target = ev && ev.target;
+   if (menu && target && (target === menu || (menu.contains && menu.contains(target)))) return;
+   close();
+  };
+  if (typeof document !== 'undefined' && document.addEventListener) {
+   document.addEventListener('click', docClickHandler, true);
+   document.addEventListener('keydown', keyHandler, true);
+   document.addEventListener('scroll', scrollHandler, true);
+  }
+  if (typeof window !== 'undefined' && window.addEventListener) {
+   window.addEventListener('resize', scrollHandler);
+   window.addEventListener('scroll', scrollHandler, true);
+  }
+ };
+ const toggleMenu = () => { if (open) close(); else openMenu(); };
+ const setValue = v => {
+  current = v == null ? '' : String(v);
+  syncLabel();
+  if (open) renderMenu();
+ };
+ Object.defineProperty(wrap, 'value', { get: () => current, set: setValue, configurable: true });
+ wrap.style.cssText = opts.style || '';
+ wrap.setOptions = list => {
+  items = normalize(list);
+  wrap.options = items.slice();
+  syncLabel();
+  if (open) renderMenu();
+ };
+ wrap.close = close;
+ wrap.trigger = trigger;
+ wrap.label = labelEl;
+ wrap.setOptions(options || []);
+ return wrap;
+};
 const SCORE_RANGES = [[3600,'1小时'],[21600,'6小时'],[86400,'24小时'],[604800,'7天'],[2592000,'30天']];
 const SCORE_SETTINGS_INTERVALS = [[15,'15 秒'],[30,'30 秒'],[60,'1 分钟'],[300,'5 分钟'],[600,'10 分钟'],[900,'15 分钟'],[1800,'30 分钟'],[3600,'60 分钟']];
-const SCORE_DEFAULTS = { url:'https://www.gstatic.com/generate_204', timeout_ms:2000, interval_sec:60, threads:1 };
+const SCORE_DEFAULTS = { url:'http://www.gstatic.com/generate_204', timeout_ms:2000, interval_sec:60, threads:1 };
 const validScoreUrl = value => /^https?:\/\/[^\s/?#\u0000-\u001f\u007f]+(?:[/?#][^\s\u0000-\u001f\u007f]*)?$/.test(String(value || '').trim());
 const TAB_STORAGE_KEY = 'singbox-active-tab';
 const scoreRangeLabel = range => (SCORE_RANGES.find(x => Number(x[0]) === Number(range)) || [0, range + ' 秒'])[1];
@@ -330,6 +481,7 @@ return view.extend({
  render: function(data) {
   ensureStyle('singbox-responsive-style', RESPONSIVE_CSS);
   ensureStyle('singbox-tab-narrow-style', TAB_NARROW_CSS);
+  ensureStyle('singbox-select-style', SELECT_CSS);
   ensureStyle('singbox-score-style', SCORE_TABLE_CSS);
   ensureStyle('singbox-score-narrow-style', SCORE_NARROW_CSS);
   ensureStyle('singbox-score-action-grid-style', SCORE_ACTION_GRID_CSS);
@@ -342,7 +494,7 @@ return view.extend({
   this.scoreLive = {}; this.scoreActive = new Set(); this.scorePending = {}; this.scoreRunPendingAt = 0; this.scoreFastUntil = 0; this.scoreTestInFlight = {};
   this.scoreSortKey = null; this.scoreSortDir = 0; this.scoreHeadCells = {};
   this.scoreFilterQuery = '';
-  this.saved = null; this.autoDraftChecked = false; this.stateLine = E('div'); this.profileSelect = E('select', { 'class':'cbi-input-select', change: () => this.updateDraftIndicator() });
+  this.saved = null; this.autoDraftChecked = false; this.stateLine = E('div'); this.profileSelect = createSelect([], { name:'profile', placeholder:'请选择', onChange:() => this.updateDraftIndicator() });
   this.profileSelect.style.cssText = 'width:260px;min-width:0;max-width:100%;margin:0';
   this.auto = E('input', { type:'checkbox', style:'margin:0;display:block', change: () => { this.autoDraftChecked = this.auto.checked; this.updateDraftIndicator(); } });
   this.times = E('input', { 'class':'cbi-input-text singbox-cron-input', type:'text', placeholder:'0 9,19 * * *', style:'width:260px;min-width:0;max-width:100%;margin:0', input: () => this.updateDraftIndicator() });
@@ -356,13 +508,13 @@ return view.extend({
   ]);
   const table = E('div', { style:'flex:1 1 auto;min-height:0;overflow:auto' }, profileTable);
   this.logText = E('pre', { style:'box-sizing:border-box;width:100%;flex:1 1 auto;min-width:0;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;white-space:pre;background:#fff;color:#111827;border:1px solid #cbd5e1;border-radius:8px;padding:12px;margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.5' });
-  this.clientLevel = E('select', { 'class':'cbi-input-select', change:() => this.renderLogs() }, LEVELS.map(x => E('option', { value:x }, x)));
-  this.coreLevel = E('select', { 'class':'cbi-input-select', change:() => this.renderLogs() }, LEVELS.map(x => E('option', { value:x }, x)));
+  this.clientLevel = createSelect(LEVELS, { name:'client-level', style:'min-width:84px', onChange:() => this.renderLogs() });
+  this.coreLevel = createSelect(LEVELS, { name:'core-level', style:'min-width:84px', onChange:() => this.renderLogs() });
   this.clientLevel.value = 'info'; this.coreLevel.value = 'info';
   this.logKind = 'client'; this.logData = { client:'', core:'' };
   const levelLabelStyle = 'display:inline-flex;align-items:center;gap:6px';
-  this.clientLevelLabel = E('label', { style:levelLabelStyle }, ['客户端日志级别 ', this.clientLevel]);
-  this.coreLevelLabel = E('label', { style:levelLabelStyle }, ['内核日志级别 ', this.coreLevel]);
+  this.clientLevelLabel = E('span', { style:levelLabelStyle }, ['客户端日志级别 ', this.clientLevel]);
+  this.coreLevelLabel = E('span', { style:levelLabelStyle }, ['内核日志级别 ', this.coreLevel]);
   this.logButtons = { client:btn('客户端日志', () => this.selectLog('client')), core:btn('内核日志', () => this.selectLog('core')) };
   for (const b of Object.values(this.logButtons)) b.style.margin = '0';
   const logTabs = E('div', { style:'display:flex;gap:8px;flex:0 0 auto' }, Object.values(this.logButtons));
@@ -381,7 +533,8 @@ return view.extend({
    this.times,
    this.last
   ]);
-  this.scoreRange = E('select', { 'class':'cbi-input-select', style:'width:120px;min-width:0;margin:0', change: () => { this.scoreNotice = null; this.loadScoreData(true); } }, SCORE_RANGES.map(([v,l]) => E('option', { value:String(v) }, l)));
+  this.scoreRange = createSelect(SCORE_RANGES, { name:'score-range', onChange:() => { this.scoreNotice = null; this.loadScoreData(true); } });
+  this.scoreRange.style.cssText = 'width:120px;min-width:0;margin:0';
   this.scoreRange.value = '86400';
   this.scoreStatusLine = E('div', { 'class':'singbox-score-status-line', style:'font-size:13px;color:#525f7f;line-height:1.5;flex:0 0 auto;min-height:20px' });
   this.scoreTbody = E('tbody', { style:'display:table-row-group' });
@@ -459,12 +612,13 @@ return view.extend({
   this.startButton = btn('启动', () => this.action('start')); this.startButton.style.cssText = 'margin:0;background:#2563eb;color:#fff;border-color:#2563eb';
   this.stopButton = btn('停止', () => this.action('stop')); this.stopButton.style.cssText = 'margin:0;background:#dc2626;color:#fff;border-color:#dc2626';
   this.restartButton = btn('重启', () => this.action('restart')); this.restartButton.style.cssText = 'margin:0;background:#222;color:#fff;border-color:#222';
+  this.updateRestartButton = btn('更新配置并重启', () => this.updateRestart()); this.updateRestartButton.style.cssText = 'margin:0;background:#0ea5e9;color:#fff;border-color:#0ea5e9';
   const panelButtonStyle = 'margin:0;flex:0 0 auto;white-space:nowrap';
   const officialButton = btn('打开官方面板', () => this.openPanel('official')); officialButton.style.cssText = panelButtonStyle;
   const clashButton = btn('打开 Clash 面板', () => this.openPanel('clash')); clashButton.style.cssText = panelButtonStyle;
   const panelActions = E('div', { style:'display:flex;gap:8px;flex-wrap:nowrap;align-items:center;flex:0 0 auto' }, [officialButton, clashButton]);
   const statusActions = E('div', { style:'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px' }, [
-   this.startButton, this.stopButton, this.restartButton, panelActions
+   this.startButton, this.stopButton, this.restartButton, this.updateRestartButton, panelActions
   ]);
   const statusSection = E('div', { 'class':'cbi-section' }, [
    E('h3', { style:'padding:1rem 1.1rem .75rem 1.1rem' }, '仪表盘'),
@@ -601,7 +755,9 @@ return view.extend({
    E('div', {}, 'PID：' + (state.pid || '无'))]);
   const dirty = this.changedDraftFields().length > 0;
   const selected = (polling || dirty) ? this.profileSelect.value : state.selected;
-  this.profileSelect.replaceChildren(E('option', { value:'' }, '请选择'), ...this.profiles.map(p => E('option', { value:p.id }, p.name)));
+  const profileOptions = [['', '请选择'], ...this.profiles.map(p => [p.id, p.name])];
+  if (this.profileSelect && this.profileSelect.setOptions) this.profileSelect.setOptions(profileOptions);
+  else if (this.profileSelect && this.profileSelect.replaceChildren) this.profileSelect.replaceChildren(E('option', { value:'' }, '请选择'), ...this.profiles.map(p => E('option', { value:p.id }, p.name)));
   this.profileSelect.value = (selected === '' || this.profiles.some(p => p.id === selected)) ? selected : (state.selected || '');
   this.profileRows.replaceChildren(...(this.profiles.length ? this.profiles.map(p => {
    const actions = E('div', { style:'display:flex;justify-content:center;gap:4px;flex-wrap:wrap' }, [
@@ -752,6 +908,27 @@ return view.extend({
   } finally { this.setBusy(false); }
  },
  action: function(method, confirm) { if (this.busy) return null; if (confirm && !window.confirm('此操作可能影响网络连接，确定继续？')) return; return this.call(method); },
+ updateRestart: async function() {
+  if (this.busy) return null;
+  const selectedId = String((this.state && this.state.selected) || '');
+  const profile = (this.profiles || []).find(p => p.id === selectedId);
+  if (profile && profile.source === 'local') {
+   this.showToast('当前配置为本地文件，无法更新配置并重启', 'error');
+   return null;
+  }
+  this.setBusy(true);
+  try {
+   const result = await methods.update_restart();
+   if (!result || !result.ok) throw rpcError(result, '更新配置文件失败');
+   this.refresh(await methods.status(), await methods.profiles());
+   this.showToast('更新配置文件并重启内核成功', 'success');
+   return result;
+  } catch (e) {
+   if (!e.logged) this.log(e.message || '更新配置文件失败', 'error');
+   this.showToast(e.message || '更新配置文件失败', 'error');
+   return null;
+  } finally { this.setBusy(false); }
+ },
  uploadText: async function(text, id, name, source, url, replace) {
   text = String(text).replace(/[\r\n]+$/, '');
   if (new TextEncoder().encode(text).length > 10485760) throw new Error('配置超过 10 MiB');
@@ -810,11 +987,13 @@ return view.extend({
    ui.showModal('编辑配置', [frame([nameField, ...(detail.source === 'subscription' ? [urlField] : []), footer([close, save])])]);
    return;
   }
-  const source = E('select', { 'class':'cbi-input-select', style:inputStyle }, [E('option', { value:'subscription' }, '链接'), E('option', { value:'local' }, '本地文件')]);
+  const source = createSelect([['subscription', '链接'], ['local', '本地文件']], { name:'profile-source' });
+  source.style.cssText = 'box-sizing:border-box;width:100%;max-width:none;margin:0';
+  source.value = 'subscription';
   const file = E('input', { type:'file', accept:'.json,application/json', style:inputStyle });
   const fileField = modalField('本地 .json', file);
   const sync = () => { urlField.style.display = source.value === 'subscription' ? '' : 'none'; fileField.style.display = source.value === 'local' ? '' : 'none'; };
-  source.addEventListener('change', sync); sync();
+  source.onChange = sync; sync();
   const add = btn('添加', async () => {
    if (this.busy) return;
    const title = name.value.trim();
@@ -1320,11 +1499,13 @@ return view.extend({
   const st = this.scoreStatus || {};
   const savedEnabled = (this.saved && this.saved.score_enabled != null) ? String(this.saved.score_enabled) : (Number(st.enabled) === 1 ? '1' : '0');
   const enabledValue = savedEnabled === '1' ? 1 : 0;
+ const initialUrl = st.url || SCORE_DEFAULTS.url;
   const url = E('input', { 'class':'cbi-input-text', type:'text', style:'width:100%;min-width:0;margin:0' });
-  url.value = st.url || SCORE_DEFAULTS.url;
+  url.value = initialUrl;
   const timeout = E('input', { 'class':'cbi-input-text', type:'number', min:500, max:30000, step:100, style:'width:150px;margin:0' });
   timeout.value = String(st.timeout_ms || SCORE_DEFAULTS.timeout_ms);
-  const interval = E('select', { 'class':'cbi-input-select', style:'width:150px;margin:0' }, SCORE_SETTINGS_INTERVALS.map(([v,l]) => E('option', { value:String(v) }, l)));
+  const interval = createSelect(SCORE_SETTINGS_INTERVALS, { name:'score-interval' });
+  interval.style.cssText = 'width:150px;min-width:0;margin:0';
   interval.value = String(scoreIntervalSec(st));
   const threads = this.buildScoreThreadsStepper(st.threads || SCORE_DEFAULTS.threads);
   const err = E('div', { style:'color:#dc2626;font-size:13px;min-height:18px' });
@@ -1349,7 +1530,7 @@ return view.extend({
     const r = await methods.score_save_settings(enabledValue, u, t, iv, th);
     if (!r || !r.ok) throw new Error(r && r.error || '保存失败');
     ui.hideModal();
-    this.showToast('保存成功', 'success');
+    this.showToast(u !== initialUrl ? '测速 URL 已保存，需重启 SingBox 后生效' : '保存成功', 'success');
     const s = await methods.score_status();
     if (s && s.ok) { this.scoreStatus = s; this.renderScoreStatus(s); }
    } catch (e) {

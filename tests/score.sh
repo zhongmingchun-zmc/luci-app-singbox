@@ -4,12 +4,13 @@ repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT HUP INT TERM
 mkdir -p "$root/bin" "$root/data/configs" "$root/state" "$root/clash" "$root/score"
-for cmd in uci jsonfilter ubus curl pidof; do ln -s "$repo/tests/mock.py" "$root/bin/$cmd"; done
+for cmd in uci jsonfilter ubus curl pidof sing-box ucode; do ln -s "$repo/tests/mock.py" "$root/bin/$cmd"; done
 cat > "$root/uci.json" <<'JSON'
 {"main.active_config":"cfg","main.auto_update":"0","main.update_cron":"0 9,19 * * *","main.startup_delay":"10","main.panel_url":"","main.boot":"1","cfg.name":"测试配置"}
 JSON
 export MOCK_ROOT="$root" SB_BASE="$root/data" SB_STATE="$root/state" SB_SCORE_DIR="$root/score"
 export SB_UCI="$root/bin/uci" SB_CRON="$root/crontab"
+export SB_CORE="$root/bin/sing-box" SB_UC="$root/bin/ucode"
 export SB_PROBE_API='http://127.0.0.1:9090' SB_PROBE_SECRET='test-secret'
 PATH="$root/bin:$PATH"; export PATH
 score="$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh"
@@ -17,7 +18,7 @@ printf '* * * * * /usr/libexec/singbox/update.sh scheduled # singbox-managed\n' 
 sh "$score" init >/dev/null
 
 [ "$("$SB_UCI" -q get singbox.score.enabled)" = 0 ]
-[ "$("$SB_UCI" -q get singbox.score.url)" = 'https://www.gstatic.com/generate_204' ]
+[ "$("$SB_UCI" -q get singbox.score.url)" = 'http://www.gstatic.com/generate_204' ]
 [ "$("$SB_UCI" -q get singbox.score.timeout_ms)" = 2000 ]
 [ "$("$SB_UCI" -q get singbox.score.interval_sec)" = 60 ]
 [ "$("$SB_UCI" -q get singbox.score.threads)" = 1 ]
@@ -33,7 +34,7 @@ sh "$score" init >/dev/null
 sh "$score" init >/dev/null
 [ "$("$SB_UCI" -q get singbox.score.threads)" = 2 ]
 sh "$score" run-async | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["ok"] and "已关闭" in d["error"], d'
-sh "$score" save-settings 1 'https://www.gstatic.com/generate_204' 2000 60 2 >/dev/null
+sh "$score" save-settings 1 'http://www.gstatic.com/generate_204' 2000 60 2 >/dev/null
 [ "$("$SB_UCI" -q get singbox.score.enabled)" = 1 ]
 grep -q '^\* \* \* \* \* /usr/libexec/singbox/score.sh scheduled .*# singbox-score-managed$' "$root/crontab"
 
@@ -61,16 +62,16 @@ grep -q '"ok":true' "$root/result"
 grep -q '^\*/5 \* \* \* \* /usr/libexec/singbox/score.sh scheduled ' "$root/crontab"
 grep -q '# singbox-managed$' "$root/crontab"
 [ "$(grep -c '# singbox-score-managed' "$root/crontab")" -eq 1 ]
-sh "$score" save-settings 1 'https://www.gstatic.com/generate_204' 2000 15 2 >/dev/null
+sh "$score" save-settings 1 'http://www.gstatic.com/generate_204' 2000 15 2 >/dev/null
 [ "$(grep -c '# singbox-score-managed' "$root/crontab")" -eq 4 ]
 grep -q '^\* \* \* \* \* sleep 15; /usr/libexec/singbox/score.sh scheduled .*# singbox-score-managed$' "$root/crontab"
 grep -q '^\* \* \* \* \* sleep 30; /usr/libexec/singbox/score.sh scheduled .*# singbox-score-managed$' "$root/crontab"
 grep -q '^\* \* \* \* \* sleep 45; /usr/libexec/singbox/score.sh scheduled .*# singbox-score-managed$' "$root/crontab"
-sh "$score" save-settings 1 'https://www.gstatic.com/generate_204' 2000 30 2 >/dev/null
+sh "$score" save-settings 1 'http://www.gstatic.com/generate_204' 2000 30 2 >/dev/null
 [ "$(grep -c '# singbox-score-managed' "$root/crontab")" -eq 2 ]
 grep -q '^\* \* \* \* \* /usr/libexec/singbox/score.sh scheduled .*# singbox-score-managed$' "$root/crontab"
 grep -q '^\* \* \* \* \* sleep 30; /usr/libexec/singbox/score.sh scheduled .*# singbox-score-managed$' "$root/crontab"
-sh "$score" save-settings 1 'https://www.gstatic.com/generate_204' 2000 60 2 >/dev/null
+sh "$score" save-settings 1 'http://www.gstatic.com/generate_204' 2000 60 2 >/dev/null
 [ "$("$SB_UCI" -q get singbox.score.threads)" = 2 ]
 
 echo 4242 > "$root/pid"
