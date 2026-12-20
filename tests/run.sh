@@ -35,6 +35,14 @@ grep -q 'score-probe-setup.sh ready' "$repo/luci-app-singbox/root/etc/init.d/sin
 grep -q 'procd_open_instance score_probe' "$repo/luci-app-singbox/root/etc/init.d/singbox" || { echo 'init must manage score_probe procd instance' >&2; exit 1; }
 grep -q 'PROBE_API_FILE' "$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh" || { echo 'scoring must read persistent probe API state' >&2; exit 1; }
 grep -q 'probe_health' "$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh" || { echo 'scoring must health-check probe API before use' >&2; exit 1; }
+grep -q '"$PROBE_API_UC" ready' "$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh" || { echo 'scoring health check must verify probe marker' >&2; exit 1; }
+grep -q '"$PROBE_API_UC" ready' "$repo/luci-app-singbox/root/usr/libexec/singbox/control.sh" || { echo 'control readiness must verify probe marker' >&2; exit 1; }
+grep -q '"$PROBE_API_UC" ready' "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe-setup.sh" || { echo 'probe publisher must verify probe marker' >&2; exit 1; }
+grep -q '__sb_probe__ready' "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe.uc" || { echo 'probe config must expose readiness marker' >&2; exit 1; }
+grep -q '__sb_probe__ready' "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe-api.uc" || { echo 'native API helper must verify readiness marker' >&2; exit 1; }
+grep -q 'file_digest' "$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh" || { echo 'metadata cache must include content digest' >&2; exit 1; }
+grep -q 'SCORE_DATA_REFRESH_MS' "$repo/luci-app-singbox/htdocs/luci-static/resources/view/singbox/overview.js" || { echo 'score dashboard must refresh stale rolling data' >&2; exit 1; }
+if grep -Eq "trap '[^']*' EXIT HUP INT TERM" "$repo/luci-app-singbox/root/usr/libexec/singbox/control.sh" "$repo/luci-app-singbox/root/usr/libexec/rpcd/singbox"; then echo 'signal traps must exit after cleanup' >&2; exit 1; fi
 grep -q 'const endpoints = list(config.endpoints)' "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe.uc" || { echo 'probe config must include endpoints' >&2; exit 1; }
 if grep -q '!item.uuid && !item.password' "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe.uc"; then echo 'probe config must not require uuid/password credentials' >&2; exit 1; fi
 grep -q '"score_save_settings":.*"threads":1' "$repo/luci-app-singbox/root/usr/libexec/rpcd/singbox" || { echo 'rpc score defaults must use one thread' >&2; exit 1; }

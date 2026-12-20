@@ -185,6 +185,7 @@ const createSelect = (options, opts) => {
 const SCORE_RANGES = [[3600,'1小时'],[21600,'6小时'],[86400,'24小时'],[604800,'7天'],[2592000,'30天']];
 const SCORE_SETTINGS_INTERVALS = [[15,'15 秒'],[30,'30 秒'],[60,'1 分钟'],[300,'5 分钟'],[600,'10 分钟'],[900,'15 分钟'],[1800,'30 分钟'],[3600,'60 分钟']];
 const SCORE_DEFAULTS = { url:'http://www.gstatic.com/generate_204', timeout_ms:2000, interval_sec:60, threads:1 };
+const SCORE_DATA_REFRESH_MS = 15000;
 const validScoreUrl = value => /^https?:\/\/[^\s/?#\u0000-\u001f\u007f]+(?:[/?#][^\s\u0000-\u001f\u007f]*)?$/.test(String(value || '').trim());
 const TAB_STORAGE_KEY = 'singbox-active-tab';
 const scoreRangeLabel = range => (SCORE_RANGES.find(x => Number(x[0]) === Number(range)) || [0, range + ' 秒'])[1];
@@ -488,7 +489,7 @@ return view.extend({
   ensureStyle('singbox-score-modal-style', SCORE_MODAL_CSS);
   this.busy = false; this.state = data[0]; this.profiles = data[1].profiles || [];
   this.uciLoaded = Boolean(uci.get('singbox', 'main'));
-  this.scoreStatus = null; this.scoreData = null; this.scoreDataRange = 0; this.scoreLoading = false;
+  this.scoreStatus = null; this.scoreData = null; this.scoreDataRange = 0; this.scoreDataLoadedAt = 0; this.scoreLoading = false;
   this.scorePolling = false; this.scoreActionBusy = false; this.scoreNotice = null; this.scorePendingAt = 0; this.scoreInitializing = false;
   this.scoreReloadPending = false; this.scoreLoadingPromise = null;
   this.scoreLive = {}; this.scoreActive = new Set(); this.scorePending = {}; this.scoreRunPendingAt = 0; this.scoreFastUntil = 0; this.scoreTestInFlight = {};
@@ -1190,6 +1191,10 @@ return view.extend({
   if (this.scoreActive && this.scoreActive.size) return true;
   return Boolean(this.scoreStatus && this.scoreStatus.running);
  },
+ scoreLiveKey: function(configId, server) {
+  const cfg = String(configId || '');
+  return cfg ? (cfg + '\u0000' + String(server || '')) : String(server || '');
+ },
  isScoreTesting: function(server) {
   const key = String(server || '');
   if (!key) return false;
@@ -1202,24 +1207,28 @@ return view.extend({
   for (const item of (Array.isArray(list) ? list : [])) {
    if (!Array.isArray(item) || item.length < 6) continue;
    const server = String(item[0] || '');
+   const configId = item.length > 6 ? String(item[6] || '') : '';
    const ts = Number(item[5]) || 0;
    if (!server || !ts) continue;
    const ok = Number(item[1]) || 0;
    const med = Number(item[2]);
    const entry = {
     ok, current:(ok > 0 && isFinite(med) && med >= 0) ? med : null,
-    ff:Number(item[3]) || 0, to:Number(item[4]) || 0, ts
+    ff:Number(item[3]) || 0, to:Number(item[4]) || 0, ts, config_id:configId
    };
-   const old = this.scoreLive[server];
-   if (!old || ts > Number(old.ts || 0)) { this.scoreLive[server] = entry; changed = true; }
+   const key = this.scoreLiveKey(configId, server);
+   const old = this.scoreLive[key];
+   if (!old || ts > Number(old.ts || 0)) { this.scoreLive[key] = entry; changed = true; }
   }
   return changed;
  },
  mergeScoreNode: function(node) {
-  const live = this.scoreLive && this.scoreLive[node.server];
   let merged = node;
+  if (!node.present) return merged;
+  const liveKey = this.scoreLiveKey(node.config_id, node.server);
+  const live = this.scoreLive && (this.scoreLive[liveKey] || this.scoreLive[String(node.server || '')]);
   if (live && Number(live.ts) > Number(node.current_ts || 0)) {
-   merged = Object.assign({}, node, {
+   merged = Object.assign({}, merged, {
     current:live.current, current_ok:live.ok, current_ff:live.ff, current_to:live.to, current_ts:live.ts
    });
   }
@@ -1248,7 +1257,8 @@ return view.extend({
    let pendingChanged = false, pendingResolved = false;
    for (const server of Object.keys(this.scorePending)) {
     const pending = this.scorePending[server] || {};
-    const live = this.scoreLive[server];
+    const liveKey = this.scoreLiveKey(pending.config_id, server);
+    const live = this.scoreLive[liveKey] || this.scoreLive[server];
     if (live && Number(live.ts) > Number(pending.prevTs || 0)) {
      delete this.scorePending[server]; pendingChanged = true; pendingResolved = true; continue;
     }
@@ -1281,6 +1291,10 @@ return view.extend({
    if (pendingResolved) needReload = true;
    if (!running && !prevActiveEmpty && nextActive.size === 0) needReload = true;
    if (needReload && st.available) return this.loadScoreData(true);
+   const loadedAt = Number(this.scoreDataLoadedAt || 0);
+   if (st.available && (!this.scoreData || (loadedAt > 0 && nowMs - loadedAt >= SCORE_DATA_REFRESH_MS))) {
+    return this.loadScoreData(true);
+   }
   }).catch(() => {}).finally(() => { this.scorePolling = false; });
  },
  loadScoreData: function(force) {
@@ -1295,16 +1309,17 @@ return view.extend({
   const pending = methods.score_data(range).then(d => {
    if (!d || !d.ok) throw new Error(d && d.error || '加载节点评分失败');
    this.scoreData = d; this.scoreDataRange = range; this.scoreLastRound = Number(d.last_round || 0);
+   this.scoreDataLoadedAt = Date.now();
    if (this.scorePending) {
     const nodes = Array.isArray(d.nodes) ? d.nodes : [];
     for (const server of Object.keys(this.scorePending)) {
      const pending = this.scorePending[server] || {};
-     const node = nodes.find(item => item.server === server);
+     const node = nodes.find(item => item.server === server && (!pending.config_id || String(item.config_id || '') === String(pending.config_id)));
      if (node && Number(node.current_ts || 0) > Number(pending.prevTs || 0)) delete this.scorePending[server];
     }
    }
    this.renderScoreTable();
-  }).catch(e => { this.setScoreNotice(e.message || String(e), true); }).finally(() => {
+  }).catch(e => { this.scoreDataLoadedAt = Date.now(); this.setScoreNotice(e.message || String(e), true); }).finally(() => {
    this.scoreLoading = false; this.scoreLoadingPromise = null;
   });
   this.scoreLoadingPromise = pending;
@@ -1590,7 +1605,7 @@ return view.extend({
   if (!this.scorePending) this.scorePending = {};
   if (!this.scoreTestInFlight) this.scoreTestInFlight = {};
   if (this.scoreTestInFlight[server]) return;
-  this.scorePending[server] = { prevTs:Number(node.current_ts) || 0, at:Date.now() };
+  this.scorePending[server] = { prevTs:Number(node.current_ts) || 0, at:Date.now(), config_id:String(node.config_id || '') };
   this.scoreTestInFlight[server] = true;
   this.scoreFastUntil = Date.now() + 15000;
   this.renderScoreTable();

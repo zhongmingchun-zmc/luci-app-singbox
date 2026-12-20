@@ -523,6 +523,46 @@ async function runAsyncTests() {
   if (textOf(instance.scoreTbody.children[0].children[4]) !== '76' || !textOf(instance.scoreTbody.children[0].children[5]).includes('66.7%') || !textOf(instance.scoreTbody.children[0].children[7]).includes('300ms')) throw new Error('single node test should refresh score reference columns');
   if ([...walk(instance.scoreTbody.children[0])].some(node => String((node.attrs || {}).class || '').includes('singbox-score-spinner'))) throw new Error('spinner should clear after test');
 
+  {
+    const savedData = instance.scoreData;
+    const savedLive = instance.scoreLive;
+    const savedActive = instance.scoreActive;
+    const oldCfg = Object.assign({}, normal, { key: 'old', server: '10.0.0.9', present: 0, config_id: 'cfgA' });
+    const newCfg = Object.assign({}, normal, { key: 'new', server: '10.0.0.9', present: 1, config_id: 'cfgB', current: null, current_ts: 0, current_ok: 0 });
+    instance.scoreData = { ok: true, generated_at: now, range: 86400, bucket: 900, last_round: now, nodes: [oldCfg, newCfg] };
+    instance.scoreLive = { ['cfgA\u0000' + '10.0.0.9']: { ok: 3, current: 111, ff: 0, to: 0, ts: now + 100 } };
+    instance.scoreActive = new Set(['10.0.0.9']);
+    instance.renderScoreTable();
+    if (textOf(instance.scoreTbody.children[0]).includes('111ms') || [...walk(instance.scoreTbody.children[0])].some(node => String((node.attrs || {}).class || '').includes('singbox-score-spinner'))) throw new Error('inactive config row must not receive live or testing state');
+    if (textOf(instance.scoreTbody.children[1]).includes('111ms')) throw new Error('live result leaked across configs');
+    instance.scoreActive = new Set();
+    instance.scoreLive['cfgB\u0000' + '10.0.0.9'] = { ok: 3, current: 222, ff: 0, to: 0, ts: now + 200 };
+    instance.renderScoreTable();
+    if (textOf(instance.scoreTbody.children[0]).includes('222ms') || !textOf(instance.scoreTbody.children[1]).includes('222ms')) throw new Error('config-scoped live result mismatch');
+    instance.scoreData = savedData;
+    instance.scoreLive = savedLive;
+    instance.scoreActive = savedActive;
+    instance.renderScoreTable();
+  }
+
+  {
+    let staleCalls = 0;
+    const staleNode = Object.assign({}, normal, { current: 222, current_ts: now + 20, score: 88, stars: 5 });
+    const staleStatus = { ok: true, available: true, enabled: 1, running: 0, last_round: now, interval_sec: 60, threads: 2, total_nodes: 3, present_nodes: 2, missing_nodes: 1, active: [], live: [] };
+    rpcHandlers.score_status = async () => staleStatus;
+    rpcHandlers.score_data = async () => { staleCalls++; return { ok: true, generated_at: now + 20, range: 86400, bucket: 900, last_round: now, nodes: [staleNode, missing, failed] }; };
+    instance.scoreStatus = staleStatus;
+    instance.scoreLastRound = now;
+    instance.scoreData = { ok: true, generated_at: now, range: 86400, bucket: 900, last_round: now, nodes: [normal, missing, failed] };
+    instance.scoreDataRange = 86400;
+    instance.scoreDataLoadedAt = Date.now() - 20000;
+    instance.scorePending = {};
+    instance.scoreActive = new Set();
+    await instance.pollScore();
+    if (staleCalls !== 1) throw new Error('stale score data should reload: ' + staleCalls);
+    if (!textOf(instance.scoreTbody.children[0]).includes('222ms')) throw new Error('stale score data not refreshed: ' + textOf(instance.scoreTbody.children[0]));
+  }
+
   let runCalls = 0;
   rpcHandlers.score_run = async () => { runCalls++; return { ok: true, started: true }; };
   instance.scoreStatus = { ok: true, available: true, enabled: 1, running: 1, last_round: now, interval_sec: 60, threads: 2, total_nodes: 3, present_nodes: 2, missing_nodes: 1, active: [], live: [] };

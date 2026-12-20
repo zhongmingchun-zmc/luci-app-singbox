@@ -14,7 +14,8 @@ JSON
 fi
 [ "${1:-}" = call ] || exit 1
 input=$(mktemp /tmp/sb-rpc.XXXXXX) || exit 1
-trap 'rm -f "$input"' EXIT HUP INT TERM
+trap 'rm -f "$input"' EXIT
+trap 'rm -f "$input"; exit 1' HUP INT TERM
 cat > "$input"
 arg() { jsonfilter -i "$input" -e "@.$1" 2>/dev/null || :; }
 error() { printf '{"ok":false,"error":"%s"}\n' "$1"; exit 0; }
@@ -28,13 +29,33 @@ random_token() {
  valid_token "$token" || return 1
  printf '%s' "$token"
 }
+upload_release_lock() {
+ rm -f /var/run/singbox/lock/pid 2>/dev/null || :
+ rmdir /var/run/singbox/lock 2>/dev/null || :
+}
 upload_lock() {
  n=0
  while ! mkdir /var/run/singbox/lock 2>/dev/null; do
+  ul_pid=$(cat /var/run/singbox/lock/pid 2>/dev/null || :)
+  ul_clear=0
+  case "$ul_pid" in
+   ''|*[!0-9]*)
+    if [ -z "$ul_pid" ]; then
+     ul_m=$(stat -c '%Y' /var/run/singbox/lock 2>/dev/null) || ul_m=$(stat -f '%m' /var/run/singbox/lock 2>/dev/null) || ul_m=''
+     ul_n=$(date +%s)
+     case "$ul_m" in ''|*[!0-9]*) :;; *) [ $((ul_n - ul_m)) -lt 2 ] || ul_clear=1;; esac
+    else
+     ul_clear=1
+    fi;;
+   *) kill -0 "$ul_pid" 2>/dev/null || ul_clear=1;;
+  esac
+  if [ "$ul_clear" = 1 ]; then upload_release_lock; continue; fi
   n=$((n+1)); [ "$n" -lt 30 ] || error '操作繁忙，请稍后重试'
   sleep 1
  done
- trap 'rmdir /var/run/singbox/lock 2>/dev/null || :; rm -f "$input"' EXIT HUP INT TERM
+ printf '%s\n' "$$" > /var/run/singbox/lock/pid
+ trap 'upload_release_lock; rm -f "$input"' EXIT
+ trap 'upload_release_lock; rm -f "$input"; exit 1' HUP INT TERM
 }
 case "${2:-}" in
  status) "$CTL" status || :;;

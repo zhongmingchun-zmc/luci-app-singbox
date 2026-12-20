@@ -128,6 +128,17 @@ for (let i = 0; i < length(endpoints); i++) {
 	addProbeOutbound(item.tag, item, true);
 }
 
+outbounds[length(outbounds)] = {
+	type: 'direct',
+	tag: '__sb_probe_leaf__ready'
+};
+outbounds[length(outbounds)] = {
+	type: 'selector',
+	tag: '__sb_probe__ready',
+	outbounds: [ '__sb_probe_leaf__ready' ],
+	default: '__sb_probe_leaf__ready'
+};
+
 const route = {};
 const sourceRoute = type(config.route) == 'object' ? config.route : {};
 let resolverTag = null;

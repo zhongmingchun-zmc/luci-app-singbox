@@ -11,6 +11,7 @@ PROBE_PORT=${SB_PROBE_PORT:-19090}
 CORE=${SB_CORE:-/usr/bin/sing-box}
 UC=${SB_UC:-/usr/bin/ucode}
 PROBE_UC=${SB_PROBE_UC:-/usr/libexec/singbox/score-probe.uc}
+PROBE_API_UC=${SB_PROBE_API_UC:-/usr/libexec/singbox/score-probe-api.uc}
 UCI=${SB_UCI:-uci}
 DEFAULT_URL='http://www.gstatic.com/generate_204'
 
@@ -46,8 +47,7 @@ if [ "$mode" = ready ]; then
  pi=0
  while [ "$pi" -lt 15 ]; do
   pending_matches || exit 1
-  pbody=$(BOX_API_URL="$purl" BOX_API_SECRET="$psecret" "$CORE" api version 2>/dev/null) || pbody=''
-  if printf '%s' "$pbody" | grep -q '[0-9]'; then
+  if "$UC" "$PROBE_API_UC" ready "$purl" "$psecret" >/dev/null 2>&1; then
    pending_matches || exit 1
    chmod 600 "$PROBE_PENDING" 2>/dev/null || :
    mv -f "$PROBE_PENDING" "$PROBE_API" && exit 0
@@ -63,7 +63,7 @@ fi
 case "$id" in ''|*[!a-zA-Z0-9_-]*) exit 1;; esac
 cfg=$CONFIGS/$id.json
 rm -f "$PROBE_API" "$PROBE_API.tmp" "$PROBE_PENDING" "$PROBE_PENDING.tmp" "$PROBE_DIR/config.json" "$PROBE_DIR/config.json.tmp" 2>/dev/null || :
-[ -x "$CORE" ] && [ -x "$UC" ] && [ -r "$PROBE_UC" ] && [ -f "$cfg" ] && [ ! -L "$cfg" ] || exit 1
+[ -x "$CORE" ] && [ -x "$UC" ] && [ -r "$PROBE_UC" ] && [ -r "$PROBE_API_UC" ] && [ -f "$cfg" ] && [ ! -L "$cfg" ] || exit 1
 case "$PROBE_PORT" in ''|*[!0-9]*) exit 1;; esac
 mkdir -p "$STATE" "$PROBE_DIR" 2>/dev/null || exit 1
 chmod 700 "$STATE" "$PROBE_DIR" 2>/dev/null || :

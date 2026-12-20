@@ -10,11 +10,13 @@ UCI=${SB_UCI:-uci}
 CORE=${SB_CORE:-/usr/bin/sing-box}
 INIT=${SB_INIT:-/etc/init.d/singbox}
 SCORE=${SB_SCORE:-/usr/libexec/singbox/score.sh}
-CURL=${SB_CURL:-curl}
+UC=${SB_UC:-/usr/bin/ucode}
+PROBE_API_UC=${SB_PROBE_API_UC:-/usr/libexec/singbox/score-probe-api.uc}
 PROBE_API_FILE=${SB_PROBE_API_FILE:-$STATE/score-probe.api}
 CRON=${SB_CRON:-/etc/crontabs/root}
 MAX=10485760
 LOG_LINES=500
+case "${SB_PROBE_WAIT_SEC:-20}" in ''|*[!0-9]*) PROBE_WAIT_SEC=20;; *) PROBE_WAIT_SEC=${SB_PROBE_WAIT_SEC:-20};; esac
 ACTION=${1:-}
 shift || :
 
@@ -94,14 +96,44 @@ profile_label() {
  [ -n "$pl_label" ] || pl_label=${1:-当前配置}
  printf '%s' "$pl_label"
 }
+ctl_lock_mtime() {
+ stat -c '%Y' "$STATE/lock" 2>/dev/null || stat -f '%m' "$STATE/lock" 2>/dev/null || :
+}
+ctl_lock_release() {
+ rm -f "$STATE/lock/pid" 2>/dev/null || :
+ rmdir "$STATE/lock" 2>/dev/null || :
+}
+ctl_lock_active() {
+ [ -d "$STATE/lock" ] || return 1
+ clp=$(cat "$STATE/lock/pid" 2>/dev/null || :)
+ case "$clp" in
+  ''|*[!0-9]*)
+   if [ -z "$clp" ]; then
+    clm=$(ctl_lock_mtime); cln=$(date +%s)
+    case "$clm" in
+     ''|*[!0-9]*) return 0;;
+     *) [ $((cln - clm)) -lt 2 ] && return 0;;
+    esac
+   fi
+   ctl_lock_release
+   return 1;;
+ esac
+ kill -0 "$clp" 2>/dev/null && return 0
+ ctl_lock_release
+ return 1
+}
 lock() {
  ensure_dirs
  n=0
  while ! mkdir "$STATE/lock" 2>/dev/null; do
-  n=$((n+1)); [ "$n" -lt 30 ] || fail '操作繁忙，请稍后重试'
-  sleep 1
+  if ctl_lock_active; then
+   n=$((n+1)); [ "$n" -lt 30 ] || fail '操作繁忙，请稍后重试'
+   sleep 1
+  fi
  done
- trap 'rmdir "$STATE/lock" 2>/dev/null || :' EXIT HUP INT TERM
+ printf '%s\n' "$$" > "$STATE/lock/pid"
+ trap 'ctl_lock_release' EXIT
+ trap 'ctl_lock_release; exit 1' HUP INT TERM
 }
 service_instance_pid() {
  ubus -S call service list '{"name":"singbox"}' 2>/dev/null |
@@ -124,12 +156,7 @@ probe_ready() {
   done < "$PROBE_API_FILE"
  fi
  case "$pr_url" in http://127.0.0.1:[0-9]*) :;; *) return 1;; esac
- if [ -n "$pr_secret" ]; then
-  pr_body=$("$CURL" -fsS -m 2 -H "Authorization: Bearer $pr_secret" "$pr_url/version" 2>/dev/null) || return 1
- else
-  pr_body=$("$CURL" -fsS -m 2 "$pr_url/version" 2>/dev/null) || return 1
- fi
- printf '%s' "$pr_body" | grep -q '"version"'
+ "$UC" "$PROBE_API_UC" ready "$pr_url" "$pr_secret" >/dev/null 2>&1
 }
 score_lock_pid() {
  [ -d "$STATE/score.lock" ] || return 1
@@ -271,12 +298,22 @@ wait_running() {
     return 1
    fi
    wr_stable=$((wr_stable+1))
-   if [ "$wr_stable" -ge 4 ] && probe_ready; then return 0; fi
+   [ "$wr_stable" -lt 4 ] || return 0
   elif [ -n "$wr_first" ]; then
    return 1
   fi
   sleep 1
   wr_i=$((wr_i+1))
+ done
+ return 1
+}
+wait_probe_ready() {
+ wp_i=0
+ while [ "$wp_i" -lt "$PROBE_WAIT_SEC" ]; do
+  probe_ready && return 0
+  wp_i=$((wp_i+1))
+  [ "$wp_i" -lt "$PROBE_WAIT_SEC" ] || break
+  sleep 1
  done
  return 1
 }
@@ -322,6 +359,10 @@ start_internal() {
   service_restart_wait || fail '启动后进程未持续运行'
   printf '%s\n' "$id" > "$STATE/running"
   write_panels "$id"
+  if ! wait_probe_ready; then
+   log_client error "测速实例未就绪"
+   fail '内核已启动，但测速实例未就绪，请检查配置或端口占用'
+  fi
   log_client info "启动成功"
   ok '已启动'
   return
@@ -336,6 +377,10 @@ start_internal() {
  wait_running || fail '启动后进程未持续运行'
  printf '%s\n' "$id" > "$STATE/running"
  write_panels "$id"
+ if ! wait_probe_ready; then
+  log_client error "测速实例未就绪"
+  fail '内核已启动，但测速实例未就绪，请检查配置或端口占用'
+ fi
  log_client info "启动成功"
  ok '已启动'
 }
@@ -363,6 +408,10 @@ restart_internal() {
  wait_running || fail '重启后进程未持续运行'
  printf '%s\n' "$id" > "$STATE/running"
  write_panels "$id"
+ if ! wait_probe_ready; then
+  log_client error "测速实例未就绪"
+  fail '内核已重启，但测速实例未就绪，请检查配置或端口占用'
+ fi
  log_client info "重启成功"
  ok '已重启'
 }
@@ -498,7 +547,8 @@ do_download() {
  core_ok || fail '未安装兼容的官方 sing-box 核心'
  resolve_import_id "$id" "$name" "$replace"
  tmp=$(mktemp "$CONFIGS/.download.XXXXXX") || fail '空间不足'
- trap 'rm -f "$tmp"; rmdir "$STATE/lock" 2>/dev/null || :' EXIT HUP INT TERM
+ trap 'rm -f "$tmp"; ctl_lock_release' EXIT
+ trap 'rm -f "$tmp"; ctl_lock_release; exit 1' HUP INT TERM
  stage_download "$name" "$url" "$tmp"
  replace_file "$id" "$tmp" "$name" subscription "$url" 1 import
 }
@@ -507,7 +557,8 @@ do_update() {
  [ "$(profile "$id" source)" = subscription ] || fail '此配置不是链接类型'
  url=$(profile "$id" url); valid_url "$url" || fail '订阅 URL 无效'
  tmp=$(mktemp "$CONFIGS/.update.XXXXXX") || fail '空间不足'
- trap 'rm -f "$tmp"; rmdir "$STATE/lock" 2>/dev/null || :' EXIT HUP INT TERM
+ trap 'rm -f "$tmp"; ctl_lock_release' EXIT
+ trap 'rm -f "$tmp"; ctl_lock_release; exit 1' HUP INT TERM
  stage_download "$(profile "$id" name)" "$url" "$tmp"
  replace_file "$id" "$tmp" "$(profile "$id" name)" subscription "$url" "$restart" update
 }
@@ -517,7 +568,8 @@ do_update_restart() {
  [ "$(profile "$id" source)" = subscription ] || fail '当前配置为本地文件，无法更新配置并重启'
  url=$(profile "$id" url); valid_url "$url" || fail '订阅 URL 无效'
  tmp=$(mktemp "$CONFIGS/.update.XXXXXX") || fail '空间不足'
- trap 'rm -f "$tmp"; rmdir "$STATE/lock" 2>/dev/null || :' EXIT HUP INT TERM
+ trap 'rm -f "$tmp"; ctl_lock_release' EXIT
+ trap 'rm -f "$tmp"; ctl_lock_release; exit 1' HUP INT TERM
  if ! ( stage_download "$uname" "$url" "$tmp" ) >/dev/null 2>&1; then
   rm -f "$tmp" 2>/dev/null || :
   fail '更新配置文件失败'
@@ -708,7 +760,8 @@ case "$ACTION" in
   case "$token" in *[!a-f0-9]*|'') fail '上传令牌无效';; esac
   src=$STATE/uploads/$token; [ -f "$src" ] && [ ! -L "$src" ] || fail '上传不存在'
   tmp=$(mktemp "$CONFIGS/.import.XXXXXX") || fail '空间不足'
-  trap 'rm -f "$tmp"; rmdir "$STATE/lock" 2>/dev/null || :' EXIT HUP INT TERM
+  trap 'rm -f "$tmp"; ctl_lock_release' EXIT
+  trap 'rm -f "$tmp"; ctl_lock_release; exit 1' HUP INT TERM
   cp "$src" "$tmp" || fail '空间不足'; rm -f "$src"
   check_file "$tmp" "$name"; replace_file "$id" "$tmp" "$name" "$source" "$url" 1 import;;
  select)

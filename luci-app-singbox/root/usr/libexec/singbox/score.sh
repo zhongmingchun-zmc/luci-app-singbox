@@ -17,7 +17,6 @@ ACTIVE_DIR=$STATE/score.active
 LIVE_DIR=$STATE/score.live
 UCI=${SB_UCI:-uci}
 CRON=${SB_CRON:-/etc/crontabs/root}
-CORE=${SB_CORE:-/usr/bin/sing-box}
 UC=${SB_UC:-/usr/bin/ucode}
 PROBE_API_UC=${SB_PROBE_API_UC:-/usr/libexec/singbox/score-probe-api.uc}
 PROBE_API_FILE=${SB_PROBE_API_FILE:-$STATE/score-probe.api}
@@ -120,9 +119,7 @@ running_id() {
 
 probe_health() {
  [ -n "$PROBE_API_BASE" ] || return 1
- ph_body=$(BOX_API_URL="$PROBE_API_BASE" BOX_API_SECRET="$PROBE_API_SECRET" "$CORE" api version 2>/dev/null) || return 1
- printf '%s' "$ph_body" | grep -q '[0-9]' || return 1
- return 0
+ "$UC" "$PROBE_API_UC" ready "$PROBE_API_BASE" "$PROBE_API_SECRET" >/dev/null 2>&1
 }
 
 load_probe_api() {
@@ -153,6 +150,16 @@ load_probe_api() {
 file_sig() {
  s=$(stat -c '%Y:%s' "$1" 2>/dev/null) || s=$(stat -f '%m:%z' "$1" 2>/dev/null) || s=$(wc -c < "$1" 2>/dev/null || :)
  printf '%s' "$s"
+}
+
+file_digest() {
+ if command -v sha256sum >/dev/null 2>&1; then
+  sha256sum "$1" 2>/dev/null | awk '{print $1}'
+ elif command -v shasum >/dev/null 2>&1; then
+  shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
+ else
+  cksum "$1" 2>/dev/null | awk '{print $1 ":" $2}'
+ fi
 }
 
 epoch_date() {
@@ -247,13 +254,49 @@ release_store_lock() {
  fi
 }
 
-acquire_ctl_lock() {
- mkdir -p "$STATE" 2>/dev/null || :
- if mkdir "$STATE/lock" 2>/dev/null; then CTL_LOCKED=1; return 0; fi
+ctl_lock_mtime() {
+ stat -c '%Y' "$STATE/lock" 2>/dev/null || stat -f '%m' "$STATE/lock" 2>/dev/null || :
+}
+ctl_lock_active() {
+ [ -d "$STATE/lock" ] || return 1
+ clp=$(cat "$STATE/lock/pid" 2>/dev/null || :)
+ case "$clp" in
+  ''|*[!0-9]*)
+   if [ -z "$clp" ]; then
+    clm=$(ctl_lock_mtime); cln=$(date +%s)
+    case "$clm" in
+     ''|*[!0-9]*) return 0;;
+     *) [ $((cln - clm)) -lt 2 ] && return 0;;
+    esac
+   fi
+   rm -f "$STATE/lock/pid" 2>/dev/null || :
+   rmdir "$STATE/lock" 2>/dev/null || :
+   return 1;;
+ esac
+ if kill -0 "$clp" 2>/dev/null; then return 0; fi
+ rm -f "$STATE/lock/pid" 2>/dev/null || :
+ rmdir "$STATE/lock" 2>/dev/null || :
  return 1
 }
+acquire_ctl_lock() {
+ mkdir -p "$STATE" 2>/dev/null || :
+ if mkdir "$STATE/lock" 2>/dev/null; then
+  printf '%s\n' "$$" > "$STATE/lock/pid"
+  CTL_LOCKED=1
+  return 0
+ fi
+ ctl_lock_active && return 1
+ mkdir "$STATE/lock" 2>/dev/null || return 1
+ printf '%s\n' "$$" > "$STATE/lock/pid"
+ CTL_LOCKED=1
+ return 0
+}
 release_ctl_lock() {
- if [ "$CTL_LOCKED" = 1 ]; then rmdir "$STATE/lock" 2>/dev/null || :; CTL_LOCKED=0; fi
+ if [ "$CTL_LOCKED" = 1 ]; then
+  rm -f "$STATE/lock/pid" 2>/dev/null || :
+  rmdir "$STATE/lock" 2>/dev/null || :
+  CTL_LOCKED=0
+ fi
 }
 
 cleanup_round_runtime() {
@@ -356,7 +399,9 @@ write_cron() {
 
 cmd_init() {
  ensure_dirs
- acquire_ctl_lock || :
+ acquire_ctl_lock || exit 0
+ trap release_ctl_lock EXIT
+ trap 'release_ctl_lock; exit 1' HUP INT TERM
  "$UCI" -q get singbox.score >/dev/null 2>&1 || "$UCI" set singbox.score=score 2>/dev/null || :
  [ -n "$(sget enabled)" ] || "$UCI" set singbox.score.enabled=0 2>/dev/null || :
  if [ ! -f "$SCORE_DIR/.master-default-off" ]; then
@@ -406,7 +451,7 @@ build_meta() {
  [ -n "$rid" ] || return 1
  cfg=$CONFIGS/$rid.json
  [ -f "$cfg" ] && [ ! -L "$cfg" ] || return 1
- sig="v3:$(file_sig "$cfg")"
+ sig="v4:$rid:$(file_sig "$cfg"):$(file_digest "$cfg")"
  old=$(cat "$META_SIG" 2>/dev/null || :)
  if [ -f "$META" ] && [ "$old" = "$sig" ]; then return 0; fi
  tmp="$SCORE_DIR/.meta.$$"
@@ -622,7 +667,7 @@ run_round() {
   fail '测速正在进行中'
  fi
  install_run_traps
- if [ -d "$STATE/lock" ]; then
+ if ctl_lock_active; then
   [ "$rr_mode" = scheduled ] && exit 0
   fail_round '配置操作进行中，请稍后重试'
  fi
@@ -634,6 +679,7 @@ run_round() {
  PROBE_STOP_FILE="$TMP_RUN/abort"
  fetch_proxies "$TMP_RUN/proxies.json" || fail_round '获取内核节点列表失败'
  refresh_nodes "$TMP_RUN/proxies.json" "$TMP_RUN" || fail_round '同步节点失败'
+ rr_cid=$(running_id)
  ROUND_STARTED=$(now_epoch)
  ROUND_TOTAL=$(wc -l < "$TMP_RUN/present.tsv" | tr -d ' ')
  [ -n "$ROUND_TOTAL" ] || ROUND_TOTAL=0
@@ -691,7 +737,7 @@ run_round() {
      break
     fi
     w_ts=$(now_epoch)
-    printf '%s\t%s\n' "$w_ts" "$w_line" >> "$w_live"
+    printf '%s\t%s\t%s\n' "$w_ts" "$w_line" "$rr_cid" >> "$w_live"
     : > "$ACTIVE_DIR/round.$rr_w"
     printf '%s\t%s\n' "$w_seq" "$w_line" >> "$w_out"
    done < "$TMP_RUN/work.$rr_w.tsv"
@@ -713,7 +759,6 @@ run_round() {
  CHILD_PIDS=''
  cat "$TMP_RUN"/worker.*.out 2>/dev/null | sort -n -k1,1 > "$TMP_RUN/results.seq.tsv"
  acquire_store_lock || fail_round '存储繁忙，请稍后重试'
- rr_cid=$(running_id)
  rr_ts=$(now_epoch)
  rr_day=$(epoch_date "$rr_ts")
  rr_hist="$HIST_DIR/$rr_day.tsv"
@@ -733,7 +778,7 @@ cmd_run_async() {
  ensure_dirs
  [ "$(score_enabled)" = 1 ] || fail '节点评分已关闭，请先开启总开关'
  [ -n "$(running_pid)" ] || fail '内核未运行'
- [ -d "$STATE/lock" ] && fail '配置操作进行中，请稍后重试'
+ ctl_lock_active && fail '配置操作进行中，请稍后重试'
  lock_busy && fail '测速正在进行中'
  load_probe_api || fail '测速实例未就绪，请重启 SingBox 服务'
  ( "$0" run >"$STATE/score.worker.log" 2>&1 </dev/null & )
@@ -753,7 +798,7 @@ EOF
 cmd_sync() {
  ensure_dirs
  [ -n "$(running_pid)" ] || fail '内核未运行'
- [ -d "$STATE/lock" ] && fail '配置操作进行中，请稍后重试'
+ ctl_lock_active && fail '配置操作进行中，请稍后重试'
  load_probe_api || fail '测速实例未就绪，请重启 SingBox 服务'
  acquire_store_lock || fail '存储繁忙，请稍后重试'
  install_run_traps
@@ -800,7 +845,7 @@ cmd_test_node() {
  ensure_dirs
  [ "$(score_enabled)" = 1 ] || fail '节点评分已关闭，请先开启总开关'
  [ -n "$(running_pid)" ] || fail '内核未运行'
- [ ! -d "$STATE/lock" ] || fail '配置操作进行中，请稍后重试'
+ ctl_lock_active && fail '配置操作进行中，请稍后重试'
  load_probe_api || fail '测速实例未就绪，请重启 SingBox 服务'
  [ -f "$NODES" ] && [ -s "$NODES" ] || fail '节点不存在或已失效'
  tn_name=$(awk -F '\t' -v s="$tn_srv" '$3 == s && $7 + 0 == 1 { print $5; exit }' "$NODES" 2>/dev/null || :)
@@ -818,7 +863,7 @@ cmd_test_one() {
  to_srv=${1:-}
  [ -n "$to_srv" ] || exit 0
  ensure_dirs
- [ ! -d "$STATE/lock" ] || exit 0
+ ctl_lock_active && exit 0
  to_info=$(awk -F '\t' -v s="$to_srv" '$3 == s && $7 + 0 == 1 { print $10 "|" $12; exit }' "$NODES" 2>/dev/null || :)
  to_cid=${to_info%%|*}
  to_probe=${to_info#*|}
@@ -839,7 +884,7 @@ cmd_test_one() {
  load_probe_api || exit 1
  to_line=$(probe_node "$to_srv" "$to_probe")
  [ "$?" -eq 0 ] || exit 1
- [ ! -d "$STATE/lock" ] || exit 1
+ ctl_lock_active && exit 1
  to_ts=$(now_epoch)
  if acquire_store_lock; then
   to_day=$(epoch_date "$to_ts")
@@ -848,7 +893,7 @@ cmd_test_one() {
   rm -f "$STATE"/score.cache.* 2>/dev/null || :
   release_store_lock
  fi
- printf '%s\t%s\n' "$to_ts" "$to_line" >> "$LIVE_DIR/single.$$"
+ printf '%s\t%s\t%s\n' "$to_ts" "$to_line" "$to_cid" >> "$LIVE_DIR/single.$$"
  exit 0
 }
 
@@ -906,7 +951,16 @@ cmd_status() {
   v=$(cat "$f" 2>/dev/null || :)
   [ -n "$v" ] && printf '%s\n' "$v"
  done | awk 'BEGIN { printf "[" } { gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); if (n++) printf ","; printf "\"%s\"", $0 } END { printf "]" }')
- st_live=$(cat "$LIVE_DIR"/* 2>/dev/null | awk -F '\t' 'BEGIN { printf "[" } NF >= 6 { if (n++) printf ","; med = $4; if (med == "-" || med == "") med = "-1"; printf "[\"%s\",%d,%d,%d,%d,%d]", $2, $3 + 0, med + 0, $5 + 0, $6 + 0, $1 + 0 } END { printf "]" }')
+ st_live=$(cat "$LIVE_DIR"/* 2>/dev/null | awk -F '\t' '
+  function jesc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/\r/, "\\r", s); gsub(/\t/, "\\t", s); return s }
+  BEGIN { printf "[" }
+  NF >= 6 {
+   if (n++) printf ","
+   med = $4; if (med == "-" || med == "") med = "-1"
+   if (NF >= 7 && $7 != "") printf "[\"%s\",%d,%d,%d,%d,%d,\"%s\"]", jesc($2), $3 + 0, med + 0, $5 + 0, $6 + 0, $1 + 0, jesc($7)
+   else printf "[\"%s\",%d,%d,%d,%d,%d]", jesc($2), $3 + 0, med + 0, $5 + 0, $6 + 0, $1 + 0
+  }
+  END { printf "]" }')
  printf '{"ok":true,"now":%s,"available":%s,"probe_available":%s,"message":"%s","running":%s,"started_at":%s,"finished_at":%s,"done":%s,"total":%s,"error":"%s","last_round":%s,"enabled":%s,"url":"%s","timeout_ms":%s,"interval_sec":%s,"threads":%s,"total_nodes":%s,"present_nodes":%s,"missing_nodes":%s,"active":%s,"live":%s}\n' \
   "$st_now" "$st_avail" "$st_probe" "$(json_quote "$st_msg")" "$st_running" "$st_started" "$st_finished" "$st_done" "$st_total" \
   "$(json_quote "$st_error")" "$st_lr" "$(score_enabled)" "$(json_quote "$(score_url)")" "$(score_timeout)" "$(score_interval_sec)" "$(score_threads)" "$COUNT_TOTAL" "$COUNT_PRESENT" "$COUNT_MISSING" "$st_active" "$st_live"
@@ -1027,8 +1081,8 @@ cmd_data() {
      curts = latest[nkey]; cok = l_ok[nkey] + 0; cff = l_ff[nkey] + 0; cto = l_to[nkey] + 0
      if (l_med[nkey] != "-" && l_med[nkey] != "") cur = sprintf("%d", l_med[nkey] + 0)
     }
-    printf "{\"key\":\"%s\",\"uuid\":\"%s\",\"server\":\"%s\",\"port\":\"%s\",\"name\":\"%s\",\"type\":\"%s\",\"config_name\":\"%s\",\"aliases\":%d,\"present\":%d,\"current\":%s,\"current_ok\":%d,\"current_ff\":%d,\"current_to\":%d,\"current_ts\":%d,\"availability\":%s,\"avg\":%s,\"rounds\":%d,\"probes\":%d,\"ok_probes\":%d,\"score\":%s,\"stars\":%d,\"series\":[", \
-     nk[i], nu[i], jesc(ns[i]), jesc(np[i]), nnm[i], nty[i], jesc(cfg_i), nal[i] + 0, npr[i] + 0, cur, cok, cff, cto, curts, \
+    printf "{\"key\":\"%s\",\"uuid\":\"%s\",\"server\":\"%s\",\"port\":\"%s\",\"name\":\"%s\",\"type\":\"%s\",\"config_name\":\"%s\",\"config_id\":\"%s\",\"aliases\":%d,\"present\":%d,\"current\":%s,\"current_ok\":%d,\"current_ff\":%d,\"current_to\":%d,\"current_ts\":%d,\"availability\":%s,\"avg\":%s,\"rounds\":%d,\"probes\":%d,\"ok_probes\":%d,\"score\":%s,\"stars\":%d,\"series\":[", \
+     nk[i], nu[i], jesc(ns[i]), jesc(np[i]), nnm[i], nty[i], jesc(cfg_i), jesc(ncid[i]), nal[i] + 0, npr[i] + 0, cur, cok, cff, cto, curts, \
      (avail >= 0 ? sprintf("%.1f", avail) : "null"), (avg >= 0 ? sprintf("%d", avg + 0.5) : "null"), \
      rounds[nkey] + 0, ps, os, (ps > 0 ? sprintf("%d", score + 0.5) : "null"), stars
     first = 1
@@ -1059,7 +1113,7 @@ case "$ACTION" in
  scheduled)
   [ "$(score_enabled)" = 1 ] || exit 0
   [ -n "$(running_pid)" ] || exit 0
-  [ -d "$STATE/lock" ] && exit 0
+  ctl_lock_active && exit 0
   lock_busy && exit 0
   load_probe_api || exit 0
   run_round scheduled;;
@@ -1071,7 +1125,7 @@ case "$ACTION" in
   [ "$(score_enabled)" = 1 ] || exit 0
   ps_i=0
   while [ "$ps_i" -lt 20 ]; do
-   if [ ! -d "$STATE/lock" ]; then
+   if ! ctl_lock_active; then
     "$0" sync >/dev/null 2>&1 && exit 0
    fi
    sleep 1

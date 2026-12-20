@@ -4,11 +4,11 @@ repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT HUP INT TERM
 mkdir -p "$root/bin" "$root/data/configs" "$root/data/backups" "$root/state"
-for cmd in uci jsonfilter ubus sing-box init curl pidof; do ln -s "$repo/tests/mock.py" "$root/bin/$cmd"; done
+for cmd in uci jsonfilter ubus sing-box init curl pidof ucode; do ln -s "$repo/tests/mock.py" "$root/bin/$cmd"; done
 cat > "$root/uci.json" <<'JSON'
 {"main.active_config":"","main.auto_update":"0","main.update_cron":"0 9,19 * * *","main.startup_delay":"10","main.panel_url":"","main.boot":"1"}
 JSON
-export MOCK_ROOT="$root" SB_BASE="$root/data" SB_STATE="$root/state" SB_UCI="$root/bin/uci" SB_CORE="$root/bin/sing-box" SB_INIT="$root/bin/init" SB_CRON="$root/crontab" SB_SCORE="$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh"
+export MOCK_ROOT="$root" SB_BASE="$root/data" SB_STATE="$root/state" SB_UCI="$root/bin/uci" SB_CORE="$root/bin/sing-box" SB_UC="$root/bin/ucode" SB_PROBE_API_UC="$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe-api.uc" SB_INIT="$root/bin/init" SB_CRON="$root/crontab" SB_SCORE="$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh"
 PATH="$root/bin:$PATH"; export PATH
 ctl="$repo/luci-app-singbox/root/usr/libexec/singbox/control.sh"
 printf '{ "outbounds": [] }\n' > "$root/download.json"
@@ -20,6 +20,31 @@ case "$generated" in p[0-9]*) :;; *) echo 'timestamp ID not generated' >&2; exit
 [ -f "$root/data/configs/$generated.json" ]
 if "$ctl" download '' 'HTTP 配置' http://example.invalid/config.json 0 > "$root/result"; then echo 'duplicate name accepted' >&2; exit 1; fi
 "$ctl" download '' 'HTTP 配置' http://example.invalid/config.json 1 | grep -q '"ok":true'
+
+# Stale control locks with dead PIDs or missing PID files are recovered.
+mkdir -p "$root/state/lock"; echo 999999 > "$root/state/lock/pid"
+"$ctl" edit home Home https://example.invalid/config.json >/dev/null
+[ ! -d "$root/state/lock" ]
+mkdir -p "$root/state/lock"; touch -t 202001010000 "$root/state/lock"
+"$ctl" edit home Home https://example.invalid/config.json >/dev/null
+[ ! -d "$root/state/lock" ]
+
+# TERM cleanup releases the lock and exits without committing partial work.
+: > "$root/slow-download"
+"$ctl" download '' '慢配置' https://example.invalid/slow 0 > "$root/slow-result" 2>&1 &
+slow_pid=$!
+i=0
+while [ "$i" -lt 30 ]; do
+ [ -f "$root/state/lock/pid" ] && break
+ sleep 0.1; i=$((i + 1))
+done
+[ -f "$root/state/lock/pid" ]
+kill -TERM "$slow_pid" 2>/dev/null || :
+wait "$slow_pid" 2>/dev/null || :
+rm -f "$root/slow-download"
+[ ! -d "$root/state/lock" ]
+if "$ctl" list | grep -q '慢配置'; then echo 'interrupted download committed profile' >&2; exit 1; fi
+
 if "$ctl" download '' '' http://example.invalid/config.json 0 > "$root/result"; then echo 'empty name accepted' >&2; exit 1; fi
 "$ctl" select home 0 | grep -q '"ok":true'
 "$ctl" start | grep -q '"ok":true'
@@ -96,6 +121,20 @@ JSON
 "$ctl" status | python3 -c 'import json,sys; p=json.load(sys.stdin)["panels"]; assert p["official_enabled"] and p["official_port"] == "9095" and p["official_secret"] == "official-secret" and p["clash_enabled"] and p["clash_controller"] == "0.0.0.0:9090" and p["clash_secret"] == "clash-secret"'
 "$ctl" stop >/dev/null
 "$ctl" status | python3 -c 'import json,sys; assert json.load(sys.stdin)["panels"] == {}'
+
+# Probe failure reports probe state without misreporting a running main instance.
+: > "$root/fail-next-probe"
+if SB_PROBE_WAIT_SEC=1 "$ctl" start > "$root/result" 2>&1; then
+ echo 'start succeeded without probe instance' >&2; exit 1
+fi
+grep -q '内核已启动，但测速实例未就绪' "$root/result"
+if grep -q '启动后进程未持续运行' "$root/result"; then echo 'main start misreported as dead' >&2; exit 1; fi
+[ -f "$root/pid" ] && [ -f "$root/state/running" ] && [ -f "$root/state/panels" ]
+"$ctl" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["state"] == "running" and d["actual"] == "panels", d'
+"$ctl" start | grep -q '"ok":true'
+[ -f "$root/probe-pid" ] && [ -f "$root/state/score-probe.api" ]
+"$ctl" stop >/dev/null
+
 "$ctl" save panels 1 '*/5 * * * *' 25 'http://192.168.1.1:9999/ui/' 0 | grep -q '"ok":true'
 python3 -c 'import json; d=json.load(open("'$root'/uci.json")); assert d["main.active_config"] == "panels" and d["main.auto_update"] == "1" and d["main.update_cron"] == "*/5 * * * *" and d["main.startup_delay"] == "25" and d["main.panel_url"] == "http://192.168.1.1:9999/ui/" and d["main.boot"] == "0"'
 [ ! -f "$root/enabled" ]
@@ -111,6 +150,18 @@ rm -f "$root/probe-pid" "$root/state/score-probe.api"
 "$ctl" start | grep -q '"ok":true'
 [ "$(cat "$root/restart-count")" -eq "$((before + 1))" ]
 [ -f "$root/probe-pid" ] && [ -f "$root/state/score-probe.api" ]
+
+# A live API without the probe marker is not treated as ready.
+: > "$root/probe-no-marker"
+before=$(cat "$root/restart-count")
+if SB_PROBE_WAIT_SEC=1 "$ctl" start > "$root/result" 2>&1; then
+ echo 'start succeeded without probe marker' >&2; exit 1
+fi
+grep -q '内核已启动，但测速实例未就绪' "$root/result"
+[ "$(cat "$root/restart-count")" -eq "$((before + 1))" ]
+[ -f "$root/pid" ] && [ -f "$root/state/running" ] && [ -f "$root/state/panels" ]
+rm -f "$root/probe-no-marker"
+"$ctl" start | grep -q '已经运行'
 
 # Kernel control aborts an active scoring round and single-node probes.
 mkdir -p "$root/state/score.active"

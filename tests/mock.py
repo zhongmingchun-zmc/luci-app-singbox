@@ -158,6 +158,14 @@ elif name == 'init':
         sys.exit(1)
 elif name == 'ucode':
     args = sys.argv[1:]
+    if len(args) >= 4 and args[1] == 'ready':
+        if (root / 'probe-down').exists() or (root / 'probe-no-marker').exists():
+            sys.exit(3)
+        secret = args[3]
+        expected = os.environ.get('MOCK_PROBE_SECRET', 'test-secret')
+        if expected and secret != expected:
+            sys.exit(3)
+        sys.exit(0)
     if len(args) >= 4 and args[1] == 'outbounds':
         if (root / 'probe-down').exists():
             sys.exit(3)
@@ -296,6 +304,8 @@ elif name == 'curl':
             emit(body, code, elapsed)
     if (root / 'curl-fail').exists():
         sys.exit(22)
+    if (root / 'slow-download').exists():
+        time.sleep(1.5)
     out = args[args.index('--output') + 1] if '--output' in args else args[args.index('-o') + 1]
     shutil.copyfile(root / 'download.json', out)
 elif name == 'pidof':

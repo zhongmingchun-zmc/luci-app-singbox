@@ -330,8 +330,41 @@ if (ARGV[0] == 'outbounds') {
 	exit(0);
 }
 
+if (ARGV[0] == 'ready') {
+	const apiURL = ARGV[1] || '';
+	const secret = ARGV[2] || '';
+	if (!apiURL)
+		exit(3);
+	const base = '/tmp/sb-score-ready-' + self_pid() + '-' + time();
+	const pidfile = base + '.pid';
+	const bodyfile = base + '.body';
+	let auth = '';
+	if (secret)
+		auth = ' -H ' + sq('Authorization: Bearer ' + secret);
+	writefile(bodyfile, '\u0000\u0000\u0000\u0000\u0000');
+	const streamCmd = 'echo $$ > ' + sq(pidfile) + '; exec curl -sS --http1.1 -N --max-time 2' +
+		' -H ' + sq('Content-Type: application/grpc-web+proto') + ' -H ' + sq('X-Grpc-Web: 1') + auth +
+		' --data-binary ' + sq('@' + bodyfile) + ' ' +
+		sq(apiURL + '/daemon.StartedService/SubscribeOutbounds') + ' 2>/dev/null';
+	let stream = popen(streamCmd, 'r');
+	if (stream == null) {
+		unlink(pidfile);
+		unlink(bodyfile);
+		exit(3);
+	}
+	let frame = read_frame(stream);
+	let pidText = readfile(pidfile);
+	let curlPid = pidText != null ? int(pidText) : 0;
+	close_stream(stream, curlPid);
+	unlink(pidfile);
+	unlink(bodyfile);
+	if (frame == null || (!contains(frame, '__sb_probe__ready') && !contains(frame, '__sb_probe_leaf__ready')))
+		exit(3);
+	exit(0);
+}
+
 if (ARGV[0] != 'await') {
-	warn('usage: score-probe-api.uc <outbounds|await> ...\n');
+	warn('usage: score-probe-api.uc <outbounds|ready|await> ...\n');
 	exit(3);
 }
 

@@ -127,6 +127,14 @@ assert all(r[6] == '1' for r in rows), rows
 assert all(r[8] == 'vless' for r in rows), rows
 PY
 
+# Stale control locks with dead PIDs or old PID-less directories are recovered.
+mkdir -p "$root/state/lock"; echo 999999 > "$root/state/lock/pid"
+sh "$score" sync | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["present"] == 5, d'
+[ ! -d "$root/state/lock" ]
+mkdir -p "$root/state/lock"; touch -t 202001010000 "$root/state/lock"
+sh "$score" sync | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["present"] == 5, d'
+[ ! -d "$root/state/lock" ]
+
 sh "$score" run >/dev/null
 sh "$score" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["running"] and d["done"] == 5 and d["total"] == 5 and d["error"] == "" and d["last_round"] > 0'
 python3 - <<'PY'
@@ -273,7 +281,7 @@ while [ "$i" -lt 30 ]; do
  sleep 0.2; i=$((i + 1))
 done
 [ "$(cat "$root/score/history"/*.tsv | wc -l | tr -d ' ')" -eq "$((single_before + 1))" ] || { echo 'single node test did not persist' >&2; exit 1; }
-sh "$score" status | python3 -c 'import json,sys; d=json.load(sys.stdin); live=[x for x in d["live"] if x[0]=="10.0.0.1"]; assert live and live[-1][1] == 3 and live[-1][2] == 500, d'
+sh "$score" status | python3 -c 'import json,sys; d=json.load(sys.stdin); live=[x for x in d["live"] if x[0]=="10.0.0.1"]; assert live and live[-1][1] == 3 and live[-1][2] == 500 and len(live[-1]) >= 7 and live[-1][6] == "cfg", d'
 sh "$score" data 86400 | python3 -c 'import json,sys; d=json.load(sys.stdin); a=next(n for n in d["nodes"] if n["server"]=="10.0.0.1"); assert a["rounds"] == 3 and a["avg"] == 300 and a["availability"] == 100.0 and a["score"] == 88 and a["current"] == 500, a'
 
 # Stale single-node live/active files are pruned so status does not grow forever.
@@ -288,6 +296,17 @@ sh "$score" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert
 for lf in "$root/state/score.live"/single.*; do
  [ ! -e "$lf" ] || { echo 'stale single live file was not removed' >&2; exit 1; }
 done
+
+# Special characters in live server names are JSON-escaped.
+printf '12345\tbad"server\\x\t3\t100\t0\t0\n' > "$root/state/score.live/single.$$"
+sh "$score" status > "$root/status.json"
+python3 - "$root/status.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d['live'] and d['live'][0][0] == 'bad"server\\x', d['live']
+PY
+rm -f "$root/state/score.live/single.$$"
+
 rm -f "$root/state/score.lock/pid"; rmdir "$root/state/score.lock"
 python3 - <<'PY'
 import json, pathlib, os
@@ -449,6 +468,12 @@ if SB_PROBE_API='http://127.0.0.1:9090' SB_PROBE_SECRET='test-secret' sh "$score
  echo 'run with unreachable probe accepted' >&2; exit 1
 fi
 rm -f "$root/probe-down"
+: > "$root/probe-no-marker"
+SB_PROBE_API='http://127.0.0.1:9090' SB_PROBE_SECRET='test-secret' sh "$score" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["available"] and not d["probe_available"] and "测速实例未就绪" in d["message"], d'
+if SB_PROBE_API='http://127.0.0.1:9090' SB_PROBE_SECRET='test-secret' sh "$score" run-async > "$root/result"; then
+ echo 'run with markerless probe accepted' >&2; exit 1
+fi
+rm -f "$root/probe-no-marker"
 printf 'url=http://127.0.0.1:9090\nsecret=test-secret\n' > "$root/probe.api"
 state_before=$(cat "$root/score/history"/*.tsv | wc -l | tr -d ' ')
 SB_PROBE_API='' SB_PROBE_API_FILE="$root/probe.api" sh "$score" test-node 10.0.0.1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["started"], d'
@@ -555,7 +580,7 @@ import json, sys
 weird = '奇怪\t节点\n"Q"\\'
 d = json.load(open(sys.argv[1]))
 nodes = d['nodes']
-assert len(nodes) == 4 and all(n['config_name'] == '配置甲' and n['present'] == 1 for n in nodes), nodes
+assert len(nodes) == 4 and all(n['config_name'] == '配置甲' and n['config_id'] == 'cfg' and n['present'] == 1 for n in nodes), nodes
 wg = {n['server']: n for n in nodes if n['type'] == 'wireguard'}
 assert set(wg) == {'10.0.0.8', '10.0.0.9'}, wg
 assert wg['10.0.0.8']['port'] == '51820' and wg['10.0.0.9']['port'] == '51821', wg
@@ -612,7 +637,7 @@ nodes = d['nodes']
 old_a = next(n for n in nodes if n['server'] == '10.0.0.1' and n['config_name'] == '配置甲')
 new_a = next(n for n in nodes if n['server'] == '10.0.0.1' and n['config_name'] == '配置乙')
 assert old_a['present'] == 0 and old_a['rounds'] == 1 and old_a['avg'] == 100, old_a
-assert new_a['present'] == 1 and new_a['rounds'] == 0 and new_a['availability'] is None, new_a
+assert old_a['config_id'] == 'cfg' and new_a['present'] == 1 and new_a['config_id'] == 'cfg2' and new_a['rounds'] == 0 and new_a['availability'] is None, (old_a, new_a)
 PY
 SB_BASE="$root/data3" SB_STATE="$root/state3" SB_SCORE_DIR="$root/score3" sh "$score" run >/dev/null
 SB_BASE="$root/data3" SB_STATE="$root/state3" SB_SCORE_DIR="$root/score3" sh "$score" data 86400 > "$root/data3b.json"
@@ -637,6 +662,53 @@ assert len(d['nodes']) == 2 and all(n['config_name'] == '配置乙' and n['round
 for hist in (root / 'score3/history').glob('*.tsv'):
     for line in hist.read_text().splitlines():
         assert line.split('\t')[6] == 'cfg2', line
+PY
+
+# Metadata cache signatures include the config id and content digest.
+mkdir -p "$root/data4/configs" "$root/state4" "$root/score4"
+"$SB_UCI" set singbox.cfg4a.name='配置甲4'
+"$SB_UCI" set singbox.cfg4b.name='配置乙4'
+python3 - <<'PY'
+import json, os, pathlib
+root = pathlib.Path(os.environ['MOCK_ROOT'])
+cfg_a = {'outbounds': [{'tag': 'X-1', 'type': 'vless', 'server': '10.0.0.10', 'server_port': 443, 'uuid': 'uuid-same'}]}
+cfg_b = {'outbounds': [{'tag': 'Y-1', 'type': 'vless', 'server': '10.0.0.11', 'server_port': 443, 'uuid': 'uuid-same'}]}
+text_a = json.dumps(cfg_a, ensure_ascii=False)
+text_b = json.dumps(cfg_b, ensure_ascii=False)
+assert len(text_a) == len(text_b), (len(text_a), len(text_b))
+pa = root / 'data4/configs/cfg4a.json'
+pb = root / 'data4/configs/cfg4b.json'
+pa.write_text(text_a)
+pb.write_text(text_b)
+os.utime(pa, (1700000000, 1700000000))
+os.utime(pb, (1700000000, 1700000000))
+(root / 'state4/running').write_text('cfg4a')
+(root / 'clash/proxies.json').write_text(json.dumps({'proxies': {'X-1': {'type': 'VLESS'}}}, ensure_ascii=False))
+PY
+SB_BASE="$root/data4" SB_STATE="$root/state4" SB_SCORE_DIR="$root/score4" sh "$score" sync | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["total"] == 1 and d["present"] == 1, d'
+python3 - <<'PY'
+import json, os, pathlib
+root = pathlib.Path(os.environ['MOCK_ROOT'])
+(root / 'state4/running').write_text('cfg4b')
+(root / 'clash/proxies.json').write_text(json.dumps({'proxies': {'Y-1': {'type': 'VLESS'}}}, ensure_ascii=False))
+PY
+SB_BASE="$root/data4" SB_STATE="$root/state4" SB_SCORE_DIR="$root/score4" sh "$score" sync | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["total"] == 2 and d["present"] == 1 and d["missing"] == 1, d'
+python3 - <<'PY'
+import json, os, pathlib
+root = pathlib.Path(os.environ['MOCK_ROOT'])
+cfg_b = {'outbounds': [{'tag': 'Z-1', 'type': 'vless', 'server': '10.0.0.11', 'server_port': 443, 'uuid': 'uuid-same'}]}
+pb = root / 'data4/configs/cfg4b.json'
+pb.write_text(json.dumps(cfg_b, ensure_ascii=False))
+os.utime(pb, (1700000000, 1700000000))
+(root / 'clash/proxies.json').write_text(json.dumps({'proxies': {'Z-1': {'type': 'VLESS'}}}, ensure_ascii=False))
+PY
+SB_BASE="$root/data4" SB_STATE="$root/state4" SB_SCORE_DIR="$root/score4" sh "$score" sync | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["total"] == 2 and d["present"] == 1 and d["missing"] == 1, d'
+python3 - <<'PY'
+import pathlib, os
+root = pathlib.Path(os.environ['MOCK_ROOT'])
+rows = [line.split('\t') for line in (root / 'score4/nodes.tsv').read_text().splitlines()]
+cfg_b = [r for r in rows if r[9] == 'cfg4b']
+assert len(cfg_b) == 1 and cfg_b[0][4] == 'Z-1' and cfg_b[0][6] == '1', rows
 PY
 
 echo 'Score tests passed'
