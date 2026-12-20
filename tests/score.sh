@@ -78,7 +78,6 @@ echo 4242 > "$root/pid"
 echo cfg > "$root/state/running"
 cat > "$root/data/configs/cfg.json" <<'JSON'
 {
-  "experimental": {"clash_api": {"external_controller": "127.0.0.1:9090", "secret": "test-secret"}},
   "outbounds": [
     {"tag": "🚀 Proxy", "type": "selector", "outbounds": ["A-1", "A-2", "B-1", "C-1", "C-2", "D-1"]},
     {"tag": "🇯🇵 老狗 | [2x]日本-东京-B3-136", "type": "vless", "server": "10.0.0.1", "server_port": 443, "uuid": "uuid-a"},
@@ -507,7 +506,6 @@ import json, pathlib, os
 root = pathlib.Path(os.environ['MOCK_ROOT'])
 weird = '奇怪\t节点\n"Q"\\'
 cfg = {
-    'experimental': {'clash_api': {'external_controller': '127.0.0.1:9090', 'secret': 'test-secret'}},
     'outbounds': [
         {'tag': '🚀 Proxy', 'type': 'selector', 'outbounds': ['A-1', 'WG-1', weird, 'WG-EP']},
         {'tag': 'A-1', 'type': 'vless', 'server': '10.0.0.1', 'server_port': 443, 'uuid': 'uuid-a'},
@@ -586,7 +584,6 @@ python3 - <<'PY'
 import json, pathlib, os
 root = pathlib.Path(os.environ['MOCK_ROOT'])
 cfg2 = {
-    'experimental': {'clash_api': {'external_controller': '127.0.0.1:9090', 'secret': 'test-secret'}},
     'outbounds': [
         {'tag': 'A-1b', 'type': 'vless', 'server': '10.0.0.1', 'server_port': 443, 'uuid': 'uuid-a2'},
         {'tag': 'F-1', 'type': 'vless', 'server': '10.0.0.7', 'server_port': 443, 'uuid': 'uuid-f'},

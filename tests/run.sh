@@ -11,9 +11,12 @@ if grep -q 'control.sh restart' "$repo/packaging/install.sh"; then echo 'install
 if grep -q 'control.sh start' "$repo/luci-app-singbox/Makefile"; then echo 'package scripts must not start core' >&2; exit 1; fi
 grep -q 'score.sh post-start' "$repo/luci-app-singbox/root/usr/libexec/singbox/run.sh" || { echo 'kernel start must trigger score sync' >&2; exit 1; }
 if grep -q 'API_BASE/proxies/.*/delay' "$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh"; then echo 'scoring must not call main proxy delay API' >&2; exit 1; fi
+if grep -q 'clash' "$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh"; then echo 'scoring must not depend on Clash API' >&2; exit 1; fi
 [ -f "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe-api.uc" ]
 grep -q '"$PROBE_API_UC" await' "$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh" || { echo 'scoring must use native API future await' >&2; exit 1; }
+grep -q '"$PROBE_API_UC" outbounds' "$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh" || { echo 'scoring must read nodes from native API outbounds' >&2; exit 1; }
 grep -q 'SubscribeGroups' "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe-api.uc" || { echo 'native API future must read probe results' >&2; exit 1; }
+grep -q 'SubscribeOutbounds' "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe-api.uc" || { echo 'native API list must use SubscribeOutbounds' >&2; exit 1; }
 grep -q "type: 'api'" "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe.uc" || { echo 'probe config must expose native API service' >&2; exit 1; }
 if grep -q 'clash_api' "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe.uc"; then echo 'probe config must not use Clash API' >&2; exit 1; fi
 grep -q 'tolerance: 65535' "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe.uc" || { echo 'probe URLTest groups must use large tolerance' >&2; exit 1; }

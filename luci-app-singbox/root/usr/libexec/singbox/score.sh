@@ -17,7 +17,6 @@ ACTIVE_DIR=$STATE/score.active
 LIVE_DIR=$STATE/score.live
 UCI=${SB_UCI:-uci}
 CRON=${SB_CRON:-/etc/crontabs/root}
-CURL=${SB_CURL:-curl}
 CORE=${SB_CORE:-/usr/bin/sing-box}
 UC=${SB_UC:-/usr/bin/ucode}
 PROBE_API_UC=${SB_PROBE_API_UC:-/usr/libexec/singbox/score-probe-api.uc}
@@ -116,55 +115,6 @@ running_pid() {
 running_id() {
  if [ -f "$STATE/running" ]; then cat "$STATE/running"
  else "$UCI" -q get singbox.main.active_config 2>/dev/null || :
- fi
-}
-
-clash_controller() {
- ctr=''
- if [ -f "$STATE/panels" ] && [ ! -L "$STATE/panels" ]; then
-  ctr=$(jsonfilter -i "$STATE/panels" -e '@.clash_controller' 2>/dev/null || :)
- fi
- if [ -z "$ctr" ]; then
-  rid=$(running_id)
-  if [ -n "$rid" ] && [ -f "$CONFIGS/$rid.json" ]; then
-   ctr=$(jsonfilter -i "$CONFIGS/$rid.json" -e '@.experimental.clash_api.external_controller' 2>/dev/null || :)
-  fi
- fi
- printf '%s' "$ctr"
-}
-
-clash_secret() {
- sec=''
- if [ -f "$STATE/panels" ] && [ ! -L "$STATE/panels" ]; then
-  sec=$(jsonfilter -i "$STATE/panels" -e '@.clash_secret' 2>/dev/null || :)
- fi
- if [ -z "$sec" ]; then
-  rid=$(running_id)
-  if [ -n "$rid" ] && [ -f "$CONFIGS/$rid.json" ]; then
-   sec=$(jsonfilter -i "$CONFIGS/$rid.json" -e '@.experimental.clash_api.secret' 2>/dev/null || :)
-  fi
- fi
- printf '%s' "$sec"
-}
-
-clash_base() {
- ctr=$(clash_controller)
- [ -n "$ctr" ] || return 1
- case "$ctr" in
-  \[*\]:*) host=${ctr%:*}; port=${ctr##*:};;
-  *:*) host=${ctr%:*}; port=${ctr##*:};;
-  *) return 1;;
- esac
- case "$host" in ''|0.0.0.0|::|'[::]') host=127.0.0.1;; esac
- case "$port" in ''|*[!0-9]*) return 1;; esac
- printf 'http://%s:%s' "$host" "$port"
-}
-
-api_curl() {
- if [ -n "${API_SECRET:-}" ]; then
-  "$CURL" -H "Authorization: Bearer $API_SECRET" "$@"
- else
-  "$CURL" "$@"
  fi
 }
 
@@ -614,7 +564,7 @@ refresh_nodes_inner() {
 
 fetch_proxies() {
  fp_out=$1
- api_curl -sS -m 5 "$API_BASE/proxies" -o "$fp_out" 2>/dev/null || return 1
+ "$UC" "$PROBE_API_UC" outbounds "$PROBE_API_BASE" "$PROBE_API_SECRET" > "$fp_out" 2>/dev/null || return 1
  [ -s "$fp_out" ] || return 1
  grep -q '"proxies"' "$fp_out" 2>/dev/null || return 1
  return 0
@@ -677,8 +627,6 @@ run_round() {
   fail_round '配置操作进行中，请稍后重试'
  fi
  [ -n "$(running_pid)" ] || fail_round '内核未运行'
- API_BASE=$(clash_base) || fail_round '当前配置未启用 Clash API'
- API_SECRET=$(clash_secret)
  load_probe_api || fail_round '测速实例未就绪，请重启 SingBox 服务'
  TEST_TIMEOUT=$(score_timeout)
  TMP_RUN="$STATE/score.tmp.$$"
@@ -785,7 +733,6 @@ cmd_run_async() {
  ensure_dirs
  [ "$(score_enabled)" = 1 ] || fail '节点评分已关闭，请先开启总开关'
  [ -n "$(running_pid)" ] || fail '内核未运行'
- [ -n "$(clash_base)" ] || fail '当前配置未启用 Clash API'
  [ -d "$STATE/lock" ] && fail '配置操作进行中，请稍后重试'
  lock_busy && fail '测速正在进行中'
  load_probe_api || fail '测速实例未就绪，请重启 SingBox 服务'
@@ -807,8 +754,7 @@ cmd_sync() {
  ensure_dirs
  [ -n "$(running_pid)" ] || fail '内核未运行'
  [ -d "$STATE/lock" ] && fail '配置操作进行中，请稍后重试'
- API_BASE=$(clash_base) || fail '当前配置未启用 Clash API'
- API_SECRET=$(clash_secret)
+ load_probe_api || fail '测速实例未就绪，请重启 SingBox 服务'
  acquire_store_lock || fail '存储繁忙，请稍后重试'
  install_run_traps
  TMP_RUN="$STATE/score.tmp.$$"
@@ -854,7 +800,6 @@ cmd_test_node() {
  ensure_dirs
  [ "$(score_enabled)" = 1 ] || fail '节点评分已关闭，请先开启总开关'
  [ -n "$(running_pid)" ] || fail '内核未运行'
- [ -n "$(clash_base)" ] || fail '当前配置未启用 Clash API'
  [ ! -d "$STATE/lock" ] || fail '配置操作进行中，请稍后重试'
  load_probe_api || fail '测速实例未就绪，请重启 SingBox 服务'
  [ -f "$NODES" ] && [ -s "$NODES" ] || fail '节点不存在或已失效'
@@ -932,8 +877,6 @@ cmd_status() {
  st_avail=false; st_probe=false; st_msg=''
  if [ -z "$(running_pid)" ]; then
   st_msg='内核未运行'
- elif [ -z "$(clash_base)" ]; then
-  st_msg='当前配置未启用 Clash API'
  elif load_probe_api; then
   st_avail=true; st_probe=true
  else
@@ -1116,7 +1059,6 @@ case "$ACTION" in
  scheduled)
   [ "$(score_enabled)" = 1 ] || exit 0
   [ -n "$(running_pid)" ] || exit 0
-  [ -n "$(clash_base)" ] || exit 0
   [ -d "$STATE/lock" ] && exit 0
   lock_busy && exit 0
   load_probe_api || exit 0
@@ -1128,7 +1070,7 @@ case "$ACTION" in
  post-start)
   [ "$(score_enabled)" = 1 ] || exit 0
   ps_i=0
-  while [ "$ps_i" -lt 12 ]; do
+  while [ "$ps_i" -lt 20 ]; do
    if [ ! -d "$STATE/lock" ]; then
     "$0" sync >/dev/null 2>&1 && exit 0
    fi

@@ -257,8 +257,81 @@ function trigger_one(apiURL, secret, tag, bodyFile, auth) {
 	return rc == 0 && contains(out, 'grpc-status: 0');
 }
 
+function parse_outbound_list(s) {
+	let out = {};
+	let pos = 0;
+	while (pos < length(s)) {
+		let kv = uvarint(s, pos);
+		if (kv == null)
+			break;
+		let key = kv[0], p = kv[1], wire = key % 8, field = (key - wire) / 8;
+		if (wire == 2) {
+			let lv = uvarint(s, p);
+			if (lv == null)
+				break;
+			let len = lv[0];
+			p = lv[1];
+			if (field == 1) {
+				let item = parse_item(substr(s, p, len));
+				if (item.tag && substr(item.tag, 0, 10) != '__sb_probe')
+					out[item.tag] = { type: item.type };
+			}
+			p += len;
+		} else if (wire == 0) {
+			let vv = uvarint(s, p);
+			if (vv == null)
+				break;
+			p = vv[1];
+		} else if (wire == 1) {
+			p += 8;
+		} else if (wire == 5) {
+			p += 4;
+		} else {
+			break;
+		}
+		pos = p;
+	}
+	return out;
+}
+
+if (ARGV[0] == 'outbounds') {
+	const apiURL = ARGV[1] || '';
+	const secret = ARGV[2] || '';
+	if (!apiURL) {
+		warn('invalid arguments\n');
+		exit(3);
+	}
+	const base = '/tmp/sb-score-outbounds-' + self_pid() + '-' + time();
+	const pidfile = base + '.pid';
+	const bodyfile = base + '.body';
+	let auth = '';
+	if (secret)
+		auth = ' -H ' + sq('Authorization: Bearer ' + secret);
+	writefile(bodyfile, '\u0000\u0000\u0000\u0000\u0000');
+	const streamCmd = 'echo $$ > ' + sq(pidfile) + '; exec curl -sS --http1.1 -N --max-time 2' +
+		' -H ' + sq('Content-Type: application/grpc-web+proto') + ' -H ' + sq('X-Grpc-Web: 1') + auth +
+		' --data-binary ' + sq('@' + bodyfile) + ' ' +
+		sq(apiURL + '/daemon.StartedService/SubscribeOutbounds') + ' 2>/dev/null';
+	let stream = popen(streamCmd, 'r');
+	if (stream == null) {
+		unlink(pidfile);
+		unlink(bodyfile);
+		exit(3);
+	}
+	let frame = read_frame(stream);
+	let pidText = readfile(pidfile);
+	let curlPid = pidText != null ? int(pidText) : 0;
+	close_stream(stream, curlPid);
+	unlink(pidfile);
+	unlink(bodyfile);
+	if (frame == null)
+		exit(3);
+	print(sprintf('%J', { proxies: parse_outbound_list(frame) }), '\n');
+	exit(0);
+}
+
 if (ARGV[0] != 'await') {
-	warn('usage: score-probe-api.uc await <api_url> <secret> <probe_key> <timeout_ms>\n');
+	warn('usage: score-probe-api.uc <outbounds|await> ...\n');
 	exit(3);
 }
 

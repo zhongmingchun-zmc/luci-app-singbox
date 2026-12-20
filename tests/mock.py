@@ -158,6 +158,18 @@ elif name == 'init':
         sys.exit(1)
 elif name == 'ucode':
     args = sys.argv[1:]
+    if len(args) >= 4 and args[1] == 'outbounds':
+        if (root / 'probe-down').exists():
+            sys.exit(3)
+        secret = args[3]
+        expected = os.environ.get('MOCK_PROBE_SECRET', 'test-secret')
+        if expected and secret != expected:
+            sys.exit(3)
+        proxies_file = root / 'clash' / 'proxies.json'
+        if not proxies_file.exists():
+            sys.exit(3)
+        sys.stdout.write(proxies_file.read_text())
+        sys.exit(0)
     if len(args) < 6 or args[1] != 'await':
         sys.exit(3)
     if (root / 'probe-down').exists():
