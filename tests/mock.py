@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Small host substitutes for OpenWrt commands in control flow tests."""
 import json
+import fcntl
 import os
 import pathlib
 import re
 import shutil
 import subprocess
 import sys
+from urllib.parse import unquote, urlsplit
 
 name = pathlib.Path(sys.argv[0]).name
 root = pathlib.Path(os.environ['MOCK_ROOT'])
@@ -108,9 +110,70 @@ elif name == 'init':
     else:
         sys.exit(1)
 elif name == 'curl':
+    args = sys.argv[1:]
+    url = next((a for a in args if a.startswith('http://') or a.startswith('https://')), '')
+    if url:
+        parsed = urlsplit(url)
+        path = unquote(parsed.path)
+        if path == '/proxies':
+            data = (root / 'clash' / 'proxies.json').read_text()
+            if '-o' in args:
+                pathlib.Path(args[args.index('-o') + 1]).write_text(data)
+            elif '--output' in args:
+                pathlib.Path(args[args.index('--output') + 1]).write_text(data)
+            else:
+                sys.stdout.write(data)
+            sys.exit(0)
+        group_probe = False
+        delay_node = None
+        if path.startswith('/proxies/') and path.endswith('/delay'):
+            delay_node = path[len('/proxies/'):-len('/delay')]
+        elif path.startswith('/group/') and path.endswith('/delay'):
+            group = path[len('/group/'):-len('/delay')]
+            if group.startswith('__sb_probe__'):
+                delay_node = group[len('__sb_probe__'):]
+                group_probe = True
+        if delay_node is not None:
+            node = delay_node
+            delays_file = root / 'clash' / 'delays.json'
+            mapping = json.loads(delays_file.read_text()) if delays_file.exists() else {}
+            seq = mapping.get(node)
+            calls_file = root / 'clash' / 'delay-calls.json'
+            with open(root / 'clash' / 'delay-calls.lock', 'w') as lock_file:
+                fcntl.flock(lock_file, fcntl.LOCK_EX)
+                calls = json.loads(calls_file.read_text()) if calls_file.exists() else {}
+                idx = calls.get(node, 0)
+                calls[node] = idx + 1
+                calls_file.write_text(json.dumps(calls))
+                fcntl.flock(lock_file, fcntl.LOCK_UN)
+            if seq is None:
+                body, code, elapsed = '{"message":"Resource not found"}', 404, '0.07'
+            else:
+                value = seq[idx % len(seq)] if isinstance(seq, list) and seq else seq
+                if isinstance(value, int):
+                    payload = {node: value} if group_probe else {'delay': value}
+                    body, code, elapsed = json.dumps(payload, separators=(',', ':')), 200, f'{max(0.03, value / 1000):.3f}'
+                elif value == 'timeout':
+                    timeout = 2.0
+                    for i, item in enumerate(args):
+                        if item == '--data-urlencode' and i + 1 < len(args) and args[i + 1].startswith('timeout='):
+                            try:
+                                timeout = int(args[i + 1].split('=', 1)[1]) / 1000
+                            except ValueError:
+                                pass
+                    body, code, elapsed = '{"message":"An error occurred in the delay test"}', 504, f'{timeout:.3f}'
+                else:
+                    body, code, elapsed = '{"message":"An error occurred in the delay test"}', 503, '0.07'
+            if '-o' in args:
+                pathlib.Path(args[args.index('-o') + 1]).write_text(body)
+            else:
+                sys.stdout.write(body)
+            if '-w' in args:
+                sys.stdout.write('\n%d %s' % (code, elapsed))
+            sys.exit(0)
     if (root / 'curl-fail').exists():
         sys.exit(22)
-    out = sys.argv[sys.argv.index('--output') + 1]
+    out = args[args.index('--output') + 1] if '--output' in args else args[args.index('-o') + 1]
     shutil.copyfile(root / 'download.json', out)
 elif name == 'pidof':
     pass

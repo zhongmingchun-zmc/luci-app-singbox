@@ -1,6 +1,6 @@
 # SingBox for OpenWrt
 
-适用于 OpenWrt 25.12.x ARMx64 设备的 **sing-box LuCI 管理插件**，统一管理 sing-box 内核、订阅配置、定时更新与运行日志。
+适用于 OpenWrt 25.12.x AArch64 设备的 **sing-box LuCI 管理插件**，统一管理 sing-box 内核、订阅配置、定时更新与运行日志。
 
 > **面向进阶玩家**：需要熟悉 sing-box JSON、订阅、TUN、DNS 与路由配置。**不适合新手小白。**
 
@@ -36,9 +36,10 @@
 - **定时更新**：仅链接类型配置可启用；按 Cron 表达式定时更新并重启运行中的内核，失败保留或回滚旧配置。
 - **配置校验**：下载、导入后执行 `sing-box check`，失败保留或回滚旧配置。
 - **面板入口**：一键打开官方 Dashboard 和 Clash Dashboard。
-- **运行日志**：客户端与内核日志分离，支持级别过滤、跳转和清空。
+- **运行日志**：客户端与内核日志分离，级别选择仅过滤显示，不修改内核配置；支持跳转和清空。
 - **开机自启**：支持启用开机自启及延迟启动。
 - **变更管理**：右上角实时显示未保存配置数量，一次性保存全部修改。
+- **节点评分**：默认关闭，可在页面总开关开启；按 `server` 去重对全部节点异步测速（连测 3 次取中位数），记录协议类型、可用率、当前/平均延迟与曲线；支持 1–30 天统计、定时测速、1–4 并发线程、内核失效节点置灰与清理（需启用 Clash API）。
 
 ## 特色
 
@@ -53,8 +54,8 @@
 从 Releases 下载 `.run` 和同名 `.sha256`，通过 SSH 执行：
 
 ```sh
-sha256sum -c luci-app-singbox-v0.1.0-arm64.run.sha256
-sh luci-app-singbox-v0.1.0-arm64.run
+sha256sum -c luci-app-singbox-v0.1.0-r35-arm64.run.sha256
+sh luci-app-singbox-v0.1.0-r35-arm64.run
 ```
 
 安装完成后进入 **服务 → SingBox**。

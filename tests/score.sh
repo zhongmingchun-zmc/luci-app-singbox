@@ -1,0 +1,415 @@
+#!/bin/sh
+set -eu
+repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(mktemp -d)
+trap 'rm -rf "$root"' EXIT HUP INT TERM
+mkdir -p "$root/bin" "$root/data/configs" "$root/state" "$root/clash" "$root/score"
+for cmd in uci jsonfilter ubus curl pidof; do ln -s "$repo/tests/mock.py" "$root/bin/$cmd"; done
+cat > "$root/uci.json" <<'JSON'
+{"main.active_config":"cfg","main.auto_update":"0","main.update_cron":"0 9,19 * * *","main.startup_delay":"10","main.panel_url":"","main.boot":"1","cfg.name":"测试配置"}
+JSON
+export MOCK_ROOT="$root" SB_BASE="$root/data" SB_STATE="$root/state" SB_SCORE_DIR="$root/score"
+export SB_UCI="$root/bin/uci" SB_CRON="$root/crontab"
+export SB_PROBE_API='http://127.0.0.1:9090' SB_PROBE_SECRET='test-secret'
+PATH="$root/bin:$PATH"; export PATH
+score="$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh"
+printf '* * * * * /usr/libexec/singbox/update.sh scheduled # singbox-managed\n' > "$root/crontab"
+sh "$score" init >/dev/null
+
+[ "$("$SB_UCI" -q get singbox.score.enabled)" = 0 ]
+[ "$("$SB_UCI" -q get singbox.score.url)" = 'https://www.gstatic.com/generate_204' ]
+[ "$("$SB_UCI" -q get singbox.score.timeout_ms)" = 2000 ]
+[ "$("$SB_UCI" -q get singbox.score.interval_sec)" = 60 ]
+[ "$("$SB_UCI" -q get singbox.score.threads)" = 1 ]
+[ -f "$root/score/.master-default-off" ]
+if grep -q 'singbox-score-managed' "$root/crontab"; then echo 'score cron must be off by default' >&2; exit 1; fi
+grep -q '# singbox-managed$' "$root/crontab"
+# Existing installs that still carry the old default of 2 migrate to 1 once.
+"$SB_UCI" set singbox.score.threads=2
+rm -f "$root/score/.threads-default-1"
+sh "$score" init >/dev/null
+[ "$("$SB_UCI" -q get singbox.score.threads)" = 1 ]
+"$SB_UCI" set singbox.score.threads=2
+sh "$score" init >/dev/null
+[ "$("$SB_UCI" -q get singbox.score.threads)" = 2 ]
+sh "$score" run-async | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["ok"] and "已关闭" in d["error"], d'
+sh "$score" save-settings 1 'https://www.gstatic.com/generate_204' 2000 60 2 >/dev/null
+[ "$("$SB_UCI" -q get singbox.score.enabled)" = 1 ]
+grep -q '^\* \* \* \* \* /usr/libexec/singbox/score.sh scheduled .*# singbox-score-managed$' "$root/crontab"
+
+sh "$score" save-settings 1 'http://example.com/204' 2000 60 > "$root/result"
+grep -q '"ok":true' "$root/result"
+[ "$("$SB_UCI" -q get singbox.score.url)" = 'http://example.com/204' ]
+for bad_url in 'example.com/204' 'ftp://example.com/204' 'http://' 'http://bad url'; do
+ if sh "$score" save-settings 1 "$bad_url" 2000 60 > "$root/result"; then
+  echo "invalid test url accepted: $bad_url" >&2; exit 1
+ fi
+ grep -q '"ok":false' "$root/result"
+done
+if sh "$score" save-settings 1 'https://example.com/204' 100 60 > "$root/result"; then
+ echo 'invalid timeout accepted' >&2; exit 1
+fi
+if sh "$score" save-settings 1 'https://example.com/204' 2000 7 > "$root/result"; then
+ echo 'invalid interval accepted' >&2; exit 1
+fi
+if sh "$score" save-settings 1 'https://example.com/204' 2000 60 5 > "$root/result"; then
+ echo 'invalid thread count accepted' >&2; exit 1
+fi
+sh "$score" save-settings 1 'https://example.com/204' 1500 300 4 > "$root/result"
+grep -q '"ok":true' "$root/result"
+[ "$("$SB_UCI" -q get singbox.score.threads)" = 4 ]
+grep -q '^\*/5 \* \* \* \* /usr/libexec/singbox/score.sh scheduled ' "$root/crontab"
+grep -q '# singbox-managed$' "$root/crontab"
+[ "$(grep -c '# singbox-score-managed' "$root/crontab")" -eq 1 ]
+sh "$score" save-settings 1 'https://www.gstatic.com/generate_204' 2000 15 2 >/dev/null
+[ "$(grep -c '# singbox-score-managed' "$root/crontab")" -eq 4 ]
+grep -q '^\* \* \* \* \* sleep 15; /usr/libexec/singbox/score.sh scheduled .*# singbox-score-managed$' "$root/crontab"
+grep -q '^\* \* \* \* \* sleep 30; /usr/libexec/singbox/score.sh scheduled .*# singbox-score-managed$' "$root/crontab"
+grep -q '^\* \* \* \* \* sleep 45; /usr/libexec/singbox/score.sh scheduled .*# singbox-score-managed$' "$root/crontab"
+sh "$score" save-settings 1 'https://www.gstatic.com/generate_204' 2000 30 2 >/dev/null
+[ "$(grep -c '# singbox-score-managed' "$root/crontab")" -eq 2 ]
+grep -q '^\* \* \* \* \* /usr/libexec/singbox/score.sh scheduled .*# singbox-score-managed$' "$root/crontab"
+grep -q '^\* \* \* \* \* sleep 30; /usr/libexec/singbox/score.sh scheduled .*# singbox-score-managed$' "$root/crontab"
+sh "$score" save-settings 1 'https://www.gstatic.com/generate_204' 2000 60 2 >/dev/null
+[ "$("$SB_UCI" -q get singbox.score.threads)" = 2 ]
+
+echo 4242 > "$root/pid"
+echo cfg > "$root/state/running"
+cat > "$root/data/configs/cfg.json" <<'JSON'
+{
+  "experimental": {"clash_api": {"external_controller": "127.0.0.1:9090", "secret": "test-secret"}},
+  "outbounds": [
+    {"tag": "🚀 Proxy", "type": "selector", "outbounds": ["A-1", "A-2", "B-1", "C-1", "C-2", "D-1"]},
+    {"tag": "🇯🇵 老狗 | [2x]日本-东京-B3-136", "type": "vless", "server": "10.0.0.1", "server_port": 443, "uuid": "uuid-a"},
+    {"tag": "A-2", "type": "vless", "server": "10.0.0.1", "server_port": 443, "uuid": "uuid-a"},
+    {"tag": "B-1", "type": "vless", "server": "10.0.0.2", "server_port": 443, "uuid": "uuid-b"},
+    {"tag": "C-1", "type": "vless", "server": "10.0.0.3", "server_port": 50080, "uuid": "uuid-shared"},
+    {"tag": "C-2", "type": "vless", "server": "10.0.0.4", "server_port": 50080, "uuid": "uuid-shared"},
+    {"tag": "DIRECT", "type": "direct"},
+    {"tag": "D-1", "type": "vless", "server": "10.0.0.5", "server_port": 443, "uuid": "uuid-d"}
+  ]
+}
+JSON
+cat > "$root/clash/proxies.json" <<'JSON'
+{"proxies":{
+  "🚀 Proxy":{"type":"Selector","now":"🇯🇵 老狗 | [2x]日本-东京-B3-136","all":["🇯🇵 老狗 | [2x]日本-东京-B3-136","A-2","B-1","C-1","C-2","D-1"]},
+  "🇯🇵 老狗 | [2x]日本-东京-B3-136":{"type":"VLESS"},
+  "A-2":{"type":"VLESS"},
+  "B-1":{"type":"VLESS"},
+  "C-1":{"type":"VLESS"},
+  "C-2":{"type":"VLESS"},
+  "D-1":{"type":"VLESS"}
+}}
+JSON
+cat > "$root/clash/delays.json" <<'JSON'
+{
+  "🇯🇵 老狗 | [2x]日本-东京-B3-136": [100, 300, 200],
+  "B-1": [50, 120, 80],
+  "C-1": ["fail", "timeout", "fail"],
+  "C-2": [300, "fail", 260],
+  "D-1": ["timeout", "timeout", "timeout"]
+}
+JSON
+
+sh "$score" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["available"] and d["total_nodes"] == 0 and d["interval_sec"] == 60 and d["timeout_ms"] == 2000 and d["threads"] == 2 and d["active"] == [] and d["live"] == []'
+sh "$score" sync | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["total"] == 5 and d["present"] == 5 and d["missing"] == 0'
+python3 - <<'PY'
+import pathlib
+root = pathlib.Path(__import__('os').environ['MOCK_ROOT'])
+rows = [line.split('\t') for line in (root / 'score/nodes.tsv').read_text().splitlines()]
+assert len(rows) == 5, rows
+assert [r[2] for r in rows] == ['10.0.0.1', '10.0.0.2', '10.0.0.3', '10.0.0.4', '10.0.0.5'], rows
+assert [r[1] for r in rows] == ['uuid-a', 'uuid-b', 'uuid-shared', 'uuid-shared', 'uuid-d'], rows
+assert [r[0] for r in rows] == ['uuid-a', 'uuid-b', 'uuid-shared', 'uuid-shared@10.0.0.4', 'uuid-d'], rows
+assert [r[4] for r in rows] == ['🇯🇵 老狗 | [2x]日本-东京-B3-136', 'B-1', 'C-1', 'C-2', 'D-1'], rows
+assert [r[5] for r in rows] == ['2', '1', '1', '1', '1'], rows
+assert all(r[6] == '1' for r in rows), rows
+assert all(r[8] == 'vless' for r in rows), rows
+PY
+
+sh "$score" run >/dev/null
+sh "$score" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["running"] and d["done"] == 5 and d["total"] == 5 and d["error"] == "" and d["last_round"] > 0'
+python3 - <<'PY'
+import json, pathlib, os
+root = pathlib.Path(os.environ['MOCK_ROOT'])
+calls = json.loads((root / 'clash/delay-calls.json').read_text())
+assert sum(calls.values()) == 15, calls
+assert calls['B-1'] == 3 and calls['C-1'] == 3 and calls['D-1'] == 3, calls
+PY
+sh "$score" data 86400 > "$root/data.json"
+python3 - <<'PY'
+import json, pathlib, os
+root = pathlib.Path(os.environ['MOCK_ROOT'])
+d = json.loads((root / 'data.json').read_text())
+assert d['ok'] and d['range'] == 86400 and d['bucket'] == 900 and d['last_round'] > 0
+nodes = d['nodes']
+assert [n['server'] for n in nodes] == ['10.0.0.1', '10.0.0.2', '10.0.0.3', '10.0.0.4', '10.0.0.5']
+assert [n['key'] for n in nodes] == ['uuid-a', 'uuid-b', 'uuid-shared', 'uuid-shared@10.0.0.4', 'uuid-d']
+assert [n['aliases'] for n in nodes] == [2, 1, 1, 1, 1]
+assert all(n['present'] == 1 for n in nodes)
+assert all(n['type'] == 'vless' for n in nodes), nodes
+assert all(n['config_name'] == '测试配置' for n in nodes), nodes
+a, b, c1, c2, dd = nodes
+assert a['availability'] == 100.0 and a['avg'] == 200 and a['score'] == 98 and a['stars'] == 5 and a['current'] == 200 and a['current_ok'] == 3 and a['current_ff'] == 0 and a['current_to'] == 0, a
+assert b['availability'] == 100.0 and b['avg'] == 80 and b['score'] == 100 and b['stars'] == 5, b
+assert c1['availability'] == 0.0 and c1['avg'] is None and c1['score'] == 0 and c1['stars'] == 0 and c1['current'] is None and c1['current_ok'] == 0 and c1['current_ff'] == 2 and c1['current_to'] == 1, c1
+assert c2['availability'] == 66.7 and c2['avg'] == 280 and c2['score'] == 74 and c2['stars'] == 3 and c2['current'] == 280 and c2['current_ok'] == 2 and c2['current_ff'] == 1, c2
+assert dd['availability'] == 0.0 and dd['avg'] is None and dd['score'] == 0 and dd['stars'] == 0 and dd['current'] is None and dd['current_to'] == 3 and dd['current_ff'] == 0, dd
+for n in nodes:
+    assert n['rounds'] == 1 and n['probes'] == 3 and len(n['series']) == 1, n
+    assert len(n['series'][0]) == 3, n
+assert (root / 'state/score.cache.86400').exists()
+PY
+
+# Kernel stops returning B-1: sync greys it, history score is kept, round skips it.
+python3 - <<'PY'
+import json, pathlib, os
+p = pathlib.Path(os.environ['MOCK_ROOT']) / 'clash/proxies.json'
+d = json.loads(p.read_text())
+del d['proxies']['B-1']
+p.write_text(json.dumps(d, ensure_ascii=False))
+PY
+sh "$score" sync | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["total"] == 5 and d["present"] == 4 and d["missing"] == 1'
+python3 - <<'PY'
+import pathlib, os
+rows = [line.split('\t') for line in (pathlib.Path(os.environ['MOCK_ROOT']) / 'score/nodes.tsv').read_text().splitlines()]
+assert len(rows) == 5, rows
+assert [r[2] for r in rows] == ['10.0.0.1', '10.0.0.3', '10.0.0.4', '10.0.0.5', '10.0.0.2'], rows
+assert [r[6] for r in rows] == ['1', '1', '1', '1', '0'], rows
+PY
+"$SB_UCI" set singbox.score.threads=4
+sh "$score" run >/dev/null
+python3 - <<'PY'
+import pathlib, os
+hist = sorted((pathlib.Path(os.environ['MOCK_ROOT']) / 'score/history').glob('*.tsv'))[-1]
+lines = [line.split('\t') for line in hist.read_text().splitlines()]
+assert [row[1] for row in lines[-4:]] == ['10.0.0.1', '10.0.0.3', '10.0.0.4', '10.0.0.5'], lines
+PY
+"$SB_UCI" set singbox.score.threads=2
+python3 - <<'PY'
+import json, pathlib, os
+root = pathlib.Path(os.environ['MOCK_ROOT'])
+calls = json.loads((root / 'clash/delay-calls.json').read_text())
+assert calls['B-1'] == 3, calls
+assert calls['D-1'] == 6, calls
+PY
+sh "$score" data 86400 > "$root/data.json"
+python3 - <<'PY'
+import json, pathlib, os
+d = json.loads((pathlib.Path(os.environ['MOCK_ROOT']) / 'data.json').read_text())
+b = next(n for n in d['nodes'] if n['server'] == '10.0.0.2')
+assert b['present'] == 0 and b['score'] == 100 and b['availability'] == 100.0 and b['rounds'] == 1 and len(b['series']) == 1, b
+assert [n['server'] for n in d['nodes']] == ['10.0.0.1', '10.0.0.3', '10.0.0.4', '10.0.0.5', '10.0.0.2']
+PY
+
+# Restore B-1 in kernel: row returns to kernel order and is present again.
+python3 - <<'PY'
+import json, pathlib, os
+p = pathlib.Path(os.environ['MOCK_ROOT']) / 'clash/proxies.json'
+d = json.loads(p.read_text())
+d['proxies'] = {
+  '🚀 Proxy': {'type': 'Selector', 'now': 'A-2', 'all': ['🇯🇵 老狗 | [2x]日本-东京-B3-136', 'A-2', 'B-1', 'C-1', 'C-2', 'D-1']},
+  '🇯🇵 老狗 | [2x]日本-东京-B3-136': {'type': 'VLESS'},
+  'A-2': {'type': 'VLESS'},
+  'B-1': {'type': 'VLESS'},
+  'C-1': {'type': 'VLESS'},
+  'C-2': {'type': 'VLESS'},
+  'D-1': {'type': 'VLESS'},
+}
+p.write_text(json.dumps(d, ensure_ascii=False))
+PY
+sh "$score" sync | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["present"] == 5 and d["missing"] == 0'
+python3 - <<'PY'
+import pathlib, os
+rows = [line.split('\t') for line in (pathlib.Path(os.environ['MOCK_ROOT']) / 'score/nodes.tsv').read_text().splitlines()]
+assert [r[2] for r in rows] == ['10.0.0.1', '10.0.0.2', '10.0.0.3', '10.0.0.4', '10.0.0.5'], rows
+assert all(r[6] == '1' for r in rows), rows
+PY
+
+# Remove B-1 again, then clean missing rows and their history.
+python3 - <<'PY'
+import json, pathlib, os
+p = pathlib.Path(os.environ['MOCK_ROOT']) / 'clash/proxies.json'
+d = json.loads(p.read_text())
+del d['proxies']['B-1']
+p.write_text(json.dumps(d, ensure_ascii=False))
+PY
+sh "$score" sync >/dev/null
+mkdir "$root/state/score.lock"; echo $$ > "$root/state/score.lock/pid"
+before_calls=$(python3 -c 'import json,pathlib,os; p=pathlib.Path(os.environ["MOCK_ROOT"])/"clash/delay-calls.json"; print(sum(json.loads(p.read_text()).values())+0 if p.exists() else 0)')
+sh "$score" delete-missing | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["deleted"] == 1'
+sh "$score" delete-missing | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["deleted"] == 0'
+after_calls=$(python3 -c 'import json,pathlib,os; p=pathlib.Path(os.environ["MOCK_ROOT"])/"clash/delay-calls.json"; print(sum(json.loads(p.read_text()).values())+0 if p.exists() else 0)')
+[ "$before_calls" -eq "$after_calls" ] || { echo 'cleanup must not trigger speed tests' >&2; exit 1; }
+rm -f "$root/state/score.lock/pid"; rmdir "$root/state/score.lock"
+python3 - <<'PY'
+import pathlib, os
+root = pathlib.Path(os.environ['MOCK_ROOT'])
+rows = [line.split('\t') for line in (root / 'score/nodes.tsv').read_text().splitlines()]
+assert len(rows) == 4 and all(r[6] == '1' for r in rows), rows
+for hist in (root / 'score/history').glob('*.tsv'):
+    assert '10.0.0.2' not in hist.read_text(), hist
+PY
+
+# Single-node test works while the round lock is held and reports live/active state.
+mkdir -p "$root/state/score.active"
+echo 10.0.0.1 > "$root/state/score.active/round.1"
+sh "$score" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert "10.0.0.1" in d["active"], d'
+rm -f "$root/state/score.active/round.1"
+python3 - <<'PY'
+import json, pathlib, os
+p = pathlib.Path(os.environ['MOCK_ROOT']) / 'clash/delays.json'
+d = json.loads(p.read_text())
+d['🇯🇵 老狗 | [2x]日本-东京-B3-136'] = [500, 500, 500]
+p.write_text(json.dumps(d, ensure_ascii=False))
+PY
+mkdir "$root/state/score.lock"; echo $$ > "$root/state/score.lock/pid"
+single_before=$(cat "$root/score/history"/*.tsv | wc -l | tr -d ' ')
+sh "$score" test-node 10.0.0.1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["started"], d'
+i=0
+while [ "$i" -lt 30 ]; do
+ single_now=$(cat "$root/score/history"/*.tsv | wc -l | tr -d ' ')
+ [ "$single_now" -gt "$single_before" ] && break
+ sleep 0.2; i=$((i + 1))
+done
+[ "$(cat "$root/score/history"/*.tsv | wc -l | tr -d ' ')" -eq "$((single_before + 1))" ] || { echo 'single node test did not persist' >&2; exit 1; }
+sh "$score" status | python3 -c 'import json,sys; d=json.load(sys.stdin); live=[x for x in d["live"] if x[0]=="10.0.0.1"]; assert live and live[-1][1] == 3 and live[-1][2] == 500, d'
+sh "$score" data 86400 | python3 -c 'import json,sys; d=json.load(sys.stdin); a=next(n for n in d["nodes"] if n["server"]=="10.0.0.1"); assert a["rounds"] == 3 and a["avg"] == 300 and a["availability"] == 100.0 and a["score"] == 88 and a["current"] == 500, a'
+rm -f "$root/state/score.lock/pid"; rmdir "$root/state/score.lock"
+python3 - <<'PY'
+import json, pathlib, os
+p = pathlib.Path(os.environ['MOCK_ROOT']) / 'clash/delays.json'
+d = json.loads(p.read_text())
+d['🇯🇵 老狗 | [2x]日本-东京-B3-136'] = [100, 300, 200]
+p.write_text(json.dumps(d, ensure_ascii=False))
+PY
+
+# Scheduled test honours enabled flag; run-async works and rejects an active lock.
+lines_before=$(cat "$root/score/history"/*.tsv | wc -l | tr -d ' ')
+"$SB_UCI" set singbox.score.enabled=0
+sh "$score" scheduled
+[ "$(cat "$root/score/history"/*.tsv | wc -l | tr -d ' ')" -eq "$lines_before" ]
+"$SB_UCI" set singbox.score.enabled=1
+mkdir "$root/state/score.lock"; echo $$ > "$root/state/score.lock/pid"
+sh "$score" run-async | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["ok"] and "进行中" in d["error"]'
+calls_before=$(python3 -c 'import json,pathlib,os; p=pathlib.Path(os.environ["MOCK_ROOT"])/"clash/delay-calls.json"; print(sum(json.loads(p.read_text()).values())+0 if p.exists() else 0)')
+sh "$score" scheduled
+calls_after=$(python3 -c 'import json,pathlib,os; p=pathlib.Path(os.environ["MOCK_ROOT"])/"clash/delay-calls.json"; print(sum(json.loads(p.read_text()).values())+0 if p.exists() else 0)')
+[ "$calls_before" -eq "$calls_after" ] || { echo 'scheduled round must be skipped while active' >&2; exit 1; }
+[ "$(cat "$root/score/history"/*.tsv | wc -l | tr -d ' ')" -eq "$lines_before" ]
+rm -f "$root/state/score.lock/pid"; rmdir "$root/state/score.lock"
+prev_round=$(sh "$score" status | python3 -c 'import json,sys; print(json.load(sys.stdin)["last_round"])')
+sh "$score" run-async | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["started"]'
+i=0
+finished=0
+while [ "$i" -lt 20 ]; do
+ st=$(sh "$score" status)
+ finished=$(printf '%s' "$st" | PREV="$prev_round" python3 -c 'import json,os,sys; d=json.load(sys.stdin); print(1 if not d["running"] and (d["last_round"] > int(os.environ["PREV"]) or d["error"]) else 0)')
+ [ "$finished" = 1 ] && break
+ sleep 1; i=$((i + 1))
+done
+if [ "$finished" != 1 ]; then
+ echo 'async round did not finish' >&2; cat "$root/state/score.worker.log" 2>/dev/null || :; echo "$st" >&2; exit 1
+fi
+[ "$(cat "$root/score/history"/*.tsv | wc -l | tr -d ' ')" -eq "$((lines_before + 4))" ]
+
+# Unavailable state when the kernel is not running.
+rm -f "$root/pid"
+sh "$score" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["available"] and d["message"] == "内核未运行"'
+if sh "$score" run-async > "$root/result"; then echo 'run without kernel accepted' >&2; exit 1; fi
+grep -q '"ok":false' "$root/result"
+echo 4242 > "$root/pid"
+
+# After kernel start, post-start waits for the control lock and syncs kernel nodes.
+python3 - <<'PY'
+import json, pathlib, os
+p = pathlib.Path(os.environ['MOCK_ROOT']) / 'clash/proxies.json'
+d = json.loads(p.read_text())
+del d['proxies']['D-1']
+p.write_text(json.dumps(d, ensure_ascii=False))
+PY
+mkdir "$root/state/lock"
+( sleep 1; rmdir "$root/state/lock" 2>/dev/null || : ) &
+sh "$score" post-start
+wait
+sh "$score" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["total_nodes"] == 4 and d["present_nodes"] == 3 and d["missing_nodes"] == 1, d'
+python3 - <<'PY'
+import pathlib, os
+rows = [line.split('\t') for line in (pathlib.Path(os.environ['MOCK_ROOT']) / 'score/nodes.tsv').read_text().splitlines()]
+assert len(rows) == 4 and rows[-1][2] == '10.0.0.5' and rows[-1][6] == '0', rows
+PY
+python3 - <<'PY'
+import json, pathlib, os
+p = pathlib.Path(os.environ['MOCK_ROOT']) / 'clash/proxies.json'
+d = json.loads(p.read_text())
+d['proxies']['D-1'] = {'type': 'VLESS'}
+p.write_text(json.dumps(d, ensure_ascii=False))
+PY
+sh "$score" post-start
+sh "$score" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["present_nodes"] == 4 and d["missing_nodes"] == 0, d'
+
+# Disabled master switch skips post-start auto sync.
+"$SB_UCI" set singbox.score.enabled=0
+python3 - <<'PY'
+import json, pathlib, os
+p = pathlib.Path(os.environ['MOCK_ROOT']) / 'clash/proxies.json'
+d = json.loads(p.read_text())
+del d['proxies']['D-1']
+p.write_text(json.dumps(d, ensure_ascii=False))
+PY
+sh "$score" post-start
+sh "$score" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["present_nodes"] == 4 and d["missing_nodes"] == 0, d'
+python3 - <<'PY'
+import json, pathlib, os
+p = pathlib.Path(os.environ['MOCK_ROOT']) / 'clash/proxies.json'
+d = json.loads(p.read_text())
+d['proxies']['D-1'] = {'type': 'VLESS'}
+p.write_text(json.dumps(d, ensure_ascii=False))
+PY
+"$SB_UCI" set singbox.score.enabled=1
+
+# Persistent probe API state file is required when no test API override is set.
+if SB_PROBE_API='' SB_PROBE_API_FILE="$root/missing.api" sh "$score" run-async > "$root/result"; then
+ echo 'run without probe api accepted' >&2; exit 1
+fi
+grep -q '测速实例未就绪' "$root/result"
+printf 'url=http://127.0.0.1:9090\nsecret=test-secret\n' > "$root/probe.api"
+state_before=$(cat "$root/score/history"/*.tsv | wc -l | tr -d ' ')
+SB_PROBE_API='' SB_PROBE_API_FILE="$root/probe.api" sh "$score" test-node 10.0.0.1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["started"], d'
+i=0
+while [ "$i" -lt 30 ]; do
+ state_now=$(cat "$root/score/history"/*.tsv | wc -l | tr -d ' ')
+ [ "$state_now" -gt "$state_before" ] && break
+ sleep 0.2; i=$((i + 1))
+done
+[ "$(cat "$root/score/history"/*.tsv | wc -l | tr -d ' ')" -eq "$((state_before + 1))" ] || { echo 'state-file probe test did not persist' >&2; exit 1; }
+
+# Prune history files older than 30 days.
+: > "$root/score/history/2000-01-01.tsv"
+sh "$score" run >/dev/null
+[ ! -e "$root/score/history/2000-01-01.tsv" ]
+
+# Isolated aggregation test for range filters and bucket series.
+now=$(date +%s)
+mkdir -p "$root/data2/configs" "$root/state2" "$root/score2/history"
+cat > "$root/score2/nodes.tsv" <<EOF
+uuid-x	uuid-x	10.0.0.9	443	Node-X	1	1	$now	trojan
+EOF
+hf="$root/score2/history/$(date -r "$now" '+%Y-%m-%d' 2>/dev/null || date -d "@$now" '+%Y-%m-%d').tsv"
+cat > "$hf" <<EOF
+$((now - 1800))	10.0.0.9	3	100	0	0
+$((now - 7200))	10.0.0.9	3	500	0	0
+$((now - 100000))	10.0.0.9	3	700	0	0
+$((now - 3000000))	10.0.0.9	0	-	1	2
+EOF
+run_data() {
+ SB_NOW="$now" SB_SCORE_DIR="$root/score2" SB_STATE="$root/state2" sh "$score" data "$1"
+}
+run_data 3600 | python3 -c 'import json,sys; n=json.load(sys.stdin)["nodes"][0]; assert n["type"] == "trojan" and n["availability"] == 100.0 and n["avg"] == 100 and n["rounds"] == 1 and n["current"] == 100 and n["score"] == 100 and n["stars"] == 5, n; s=n["series"]; assert len(s) == 1 and s[0][1] == 100 and s[0][2] == 100, s'
+run_data 21600 | python3 -c 'import json,sys; n=json.load(sys.stdin)["nodes"][0]; assert n["availability"] == 100.0 and n["avg"] == 300 and n["rounds"] == 2 and n["score"] == 85 and n["stars"] == 4, n'
+run_data 86400 | python3 -c 'import json,sys; n=json.load(sys.stdin)["nodes"][0]; assert n["rounds"] == 2 and n["avg"] == 300, n'
+run_data 604800 | python3 -c 'import json,sys; n=json.load(sys.stdin)["nodes"][0]; assert n["rounds"] == 3 and n["avg"] == 433 and n["score"] == 82 and n["stars"] == 4, n'
+run_data 2592000 | python3 -c 'import json,sys; n=json.load(sys.stdin)["nodes"][0]; assert n["rounds"] == 3 and n["avg"] == 433, n'
+[ -f "$root/state2/score.cache.3600" ]
+
+echo 'Score tests passed'

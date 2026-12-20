@@ -47,7 +47,7 @@ vm.runInNewContext('(function(){\n' + source + '\n})()', context);
 
 const instance = Object.create(exported);
 instance.busy = false;
-instance.saved = { active_config: 'a', auto_update: '0', update_cron: '0 9,19 * * *', startup_delay: '10', boot: '1' };
+instance.saved = { active_config: 'a', auto_update: '0', update_cron: '0 9,19 * * *', startup_delay: '10', boot: '1', score_enabled: '0' };
 instance.profiles = [
   { id: 'a', name: 'A', source: 'subscription' },
   { id: 'b', name: 'B', source: 'subscription' },
@@ -60,6 +60,7 @@ instance.autoDraftChecked = true;
 instance.times = { value: '*/5 * * * *' };
 instance.boot = { checked: false };
 instance.delay = { value: '25' };
+instance.scoreMasterToggle = { checked: false };
 instance.setBusy = () => {};
 instance.refresh = () => {};
 instance.log = () => {};
@@ -79,7 +80,7 @@ Promise.resolve(invalidResult).then(result => {
   return instance.handleSave();
 }).then(result => {
   if (!result || !result.ok) throw new Error('save failed');
-  const expected = ['b', '1', '*/5 * * * *', '25', 'http://panel/', '0'];
+  const expected = ['b', '1', '*/5 * * * *', '25', 'http://panel/', '0', '0'];
   if (JSON.stringify(saveArgs) !== JSON.stringify(expected)) throw new Error('unexpected save args: ' + JSON.stringify(saveArgs));
   if (hiddenIndicator !== 'singbox-changes') throw new Error('indicator was not cleared');
   if (instance.saved.active_config !== 'b' || instance.saved.boot !== '0') throw new Error('saved baseline was not updated');
@@ -90,6 +91,16 @@ Promise.resolve(invalidResult).then(result => {
   instance.profileSelect.value = 'b';
   instance.updateDraftIndicator();
   if (instance.auto.disabled || !instance.auto.checked) throw new Error('link profile must allow auto update');
+  instance.scoreMasterToggle.checked = true;
+  instance.updateDraftIndicator();
+  if (!lastIndicator || lastIndicator[1] !== 'Unsaved Changes: 1') throw new Error('score switch draft indicator wrong: ' + JSON.stringify(lastIndicator));
+  const scoreChanged = instance.changedDraftFields();
+  if (scoreChanged.length !== 1 || scoreChanged[0].key !== 'score_enabled' || scoreChanged[0].before !== '0' || scoreChanged[0].after !== '1') {
+    throw new Error('score switch draft fields wrong: ' + JSON.stringify(scoreChanged));
+  }
+  instance.saved.score_enabled = '1';
+  instance.updateDraftIndicator();
+  if (hiddenIndicator !== 'singbox-changes') throw new Error('score switch indicator was not cleared');
   console.log('UI draft tests passed');
 }).catch(err => {
   console.error(err);

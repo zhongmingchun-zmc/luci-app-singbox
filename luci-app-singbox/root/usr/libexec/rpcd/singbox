@@ -3,11 +3,12 @@
 set -u
 umask 077
 CTL=/usr/libexec/singbox/control.sh
+SCORE=/usr/libexec/singbox/score.sh
 UPLOADS=/var/run/singbox/uploads
 MAX=10485760
 if [ "${1:-}" = list ]; then
  cat <<'JSON'
-{"status":{},"profiles":{},"view":{"id":""},"edit":{"id":"","name":"","url":""},"logs":{},"log_write":{"level":"","message":""},"log_clear":{"kind":""},"download":{"id":"","name":"","url":"","replace":0},"update":{"id":""},"select":{"id":"","apply":0},"start":{},"stop":{},"restart":{},"delete":{"id":""},"settings":{"auto":0,"times":"","delay":0,"panel":"","boot":0},"save":{"id":"","auto":0,"times":"","delay":0,"panel":"","boot":0},"upload_begin":{},"upload_chunk":{"token":"","data":""},"upload_finish":{"token":"","id":"","name":"","replace":0,"source":"","url":""},"upload_abort":{"token":""}}
+{"status":{},"profiles":{},"view":{"id":""},"edit":{"id":"","name":"","url":""},"logs":{},"log_write":{"level":"","message":""},"log_clear":{"kind":""},"download":{"id":"","name":"","url":"","replace":0},"update":{"id":""},"select":{"id":"","apply":0},"start":{},"stop":{},"restart":{},"delete":{"id":""},"settings":{"auto":0,"times":"","delay":0,"panel":"","boot":0},"save":{"id":"","auto":0,"times":"","delay":0,"panel":"","boot":0,"score_enabled":0},"upload_begin":{},"upload_chunk":{"token":"","data":""},"upload_finish":{"token":"","id":"","name":"","replace":0,"source":"","url":""},"upload_abort":{"token":""},"score_status":{},"score_data":{"range":86400},"score_run":{},"score_test_node":{"server":""},"score_sync":{},"score_delete_missing":{},"score_save_settings":{"enabled":1,"url":"","timeout":2000,"interval":60,"threads":2}}
 JSON
  exit 0
 fi
@@ -18,6 +19,15 @@ cat > "$input"
 arg() { jsonfilter -i "$input" -e "@.$1" 2>/dev/null || :; }
 error() { printf '{"ok":false,"error":"%s"}\n' "$1"; exit 0; }
 valid_token() { case "$1" in ''|*[!a-f0-9]*) return 1;; esac; [ ${#1} -eq 32 ]; }
+random_token() {
+ token=''
+ [ ! -r /proc/sys/kernel/random/uuid ] || token=$(tr -d '-' < /proc/sys/kernel/random/uuid)
+ case "$token" in
+  ''|*[!a-f0-9]*) token=$(printf '%s %s %s' "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || :)" "$$" "$(date '+%s%N')" | sha256sum | cut -c1-32);;
+ esac
+ valid_token "$token" || return 1
+ printf '%s' "$token"
+}
 upload_lock() {
  n=0
  while ! mkdir /var/run/singbox/lock 2>/dev/null; do
@@ -40,10 +50,10 @@ case "${2:-}" in
  start|stop|restart) "$CTL" "$2" || :;;
  delete) "$CTL" delete "$(arg id)" || :;;
  settings) "$CTL" apply-settings "$(arg auto)" "$(arg times)" "$(arg delay)" "$(arg panel)" "$(arg boot)" || :;;
- save) "$CTL" save "$(arg id)" "$(arg auto)" "$(arg times)" "$(arg delay)" "$(arg panel)" "$(arg boot)" || :;;
+ save) "$CTL" save "$(arg id)" "$(arg auto)" "$(arg times)" "$(arg delay)" "$(arg panel)" "$(arg boot)" "$(arg score_enabled)" || :;;
  upload_begin)
-  mkdir -p "$UPLOADS"; chmod 700 /var/run/singbox "$UPLOADS"
-  token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  mkdir -p "$UPLOADS" 2>/dev/null && chmod 700 /var/run/singbox "$UPLOADS" 2>/dev/null || error '创建上传目录失败'
+  token=$(random_token) || error '创建上传失败'
   ( set -C; : > "$UPLOADS/$token" ) 2>/dev/null || error '创建上传失败'
   printf '{"ok":true,"token":"%s"}\n' "$token";;
  upload_chunk)
@@ -65,5 +75,12 @@ case "${2:-}" in
   token=$(arg token); valid_token "$token" || error '上传令牌无效'
   upload_lock
   rm -f "$UPLOADS/$token"; printf '{"ok":true}\n';;
+ score_status) "$SCORE" status || :;;
+ score_data) "$SCORE" data "$(arg range)" || :;;
+ score_run) "$SCORE" run-async || :;;
+ score_test_node) "$SCORE" test-node "$(arg server)" || :;;
+ score_sync) "$SCORE" sync || :;;
+ score_delete_missing) "$SCORE" delete-missing || :;;
+ score_save_settings) "$SCORE" save-settings "$(arg enabled)" "$(arg url)" "$(arg timeout)" "$(arg interval)" "$(arg threads)" || :;;
  *) error '不支持的操作';;
 esac

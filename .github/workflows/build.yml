@@ -47,8 +47,8 @@ jobs:
         with:
           name: luci-app-singbox-v0.1.0-arm64
           path: |
-            dist/luci-app-singbox-v0.1.0-arm64.run
-            dist/luci-app-singbox-v0.1.0-arm64.run.sha256
+            dist/luci-app-singbox-v*-arm64.run
+            dist/luci-app-singbox-v*-arm64.run.sha256
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:

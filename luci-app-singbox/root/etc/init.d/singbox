@@ -19,6 +19,17 @@ start_service() {
  procd_set_param stdout 0
  procd_set_param stderr 0
  procd_close_instance
+ if /usr/libexec/singbox/score-probe-setup.sh "$id"; then
+  procd_open_instance score_probe
+  procd_set_param command /usr/bin/sing-box run --disable-color -c /var/run/singbox/score-probe/config.json
+  procd_set_param respawn 3600 5 2
+  procd_set_param term_timeout 5
+  procd_set_param limits core=0
+  procd_set_param env HOME=/var/run/singbox/score-probe
+  procd_set_param stdout 0
+  procd_set_param stderr 0
+  procd_close_instance
+ fi
 }
 
 boot() {
@@ -27,6 +38,8 @@ boot() {
 
 stop_service() {
  # procd owns the actual core process; the control path cancels delayed boots.
+ rm -f /var/run/singbox/score-probe.api /var/run/singbox/score-probe.api.tmp \
+  /var/run/singbox/score-probe/config.json /var/run/singbox/score-probe/config.json.tmp 2>/dev/null || :
  rm -f /var/run/singbox/boot-token
  if [ -f /var/run/singbox/boot-pid ]; then
   read -r pid < /var/run/singbox/boot-pid

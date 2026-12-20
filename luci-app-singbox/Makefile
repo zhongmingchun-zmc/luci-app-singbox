@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-singbox
 PKG_VERSION:=0.1.0
-PKG_RELEASE:=19
+PKG_RELEASE:=35
 PKG_LICENSE:=MIT
 
 include $(INCLUDE_DIR)/package.mk
@@ -12,7 +12,7 @@ define Package/luci-app-singbox
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
   TITLE:=SingBox configuration manager for OpenWrt
-  DEPENDS:=+luci-base +rpcd +jsonfilter +curl +ca-bundle
+  DEPENDS:=+luci-base +rpcd +jsonfilter +curl +ca-bundle +ucode
   PKGARCH:=all
 endef
 
@@ -32,6 +32,7 @@ define Package/luci-app-singbox/install
 	$(INSTALL_BIN) ./root/etc/init.d/singbox $(1)/etc/init.d/
 	$(INSTALL_DIR) $(1)/usr/libexec/singbox $(1)/usr/libexec/rpcd
 	$(INSTALL_BIN) ./root/usr/libexec/singbox/*.sh $(1)/usr/libexec/singbox/
+	$(INSTALL_DATA) ./root/usr/libexec/singbox/*.uc $(1)/usr/libexec/singbox/
 	$(INSTALL_BIN) ./root/usr/libexec/rpcd/singbox $(1)/usr/libexec/rpcd/
 	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d $(1)/usr/share/rpcd/acl.d
 	$(INSTALL_DATA) ./root/usr/share/luci/menu.d/*.json $(1)/usr/share/luci/menu.d/
@@ -90,6 +91,7 @@ if [ ! -f /etc/singbox/boot-default-enabled ]; then
 fi
 if [ "$$boot" = 1 ]; then /etc/init.d/singbox enable >/dev/null 2>&1 || :; else /etc/init.d/singbox disable >/dev/null 2>&1 || :; fi
 /usr/libexec/singbox/control.sh apply-settings "$$auto" "$$times" "$$delay" "$$panel" "$$boot" >/dev/null 2>&1 || :
+/usr/libexec/singbox/score.sh init >/dev/null 2>&1 || :
 rm -f /etc/singbox/restore-running
 /usr/libexec/singbox/control.sh stop >/dev/null 2>&1 || :
 /etc/init.d/rpcd reload >/dev/null 2>&1 || :
@@ -103,7 +105,7 @@ define Package/luci-app-singbox/prerm
 /usr/libexec/singbox/control.sh stop >/dev/null 2>&1 || :
 /etc/init.d/singbox disable >/dev/null 2>&1 || :
 if [ -f /etc/crontabs/root ]; then
- sed '/# singbox-managed$$/d; /# singbox-log-managed$$/d' /etc/crontabs/root > /etc/crontabs/root.sb-tmp
+ sed '/# singbox-managed$$/d; /# singbox-log-managed$$/d; /# singbox-score-managed$$/d' /etc/crontabs/root > /etc/crontabs/root.sb-tmp
  chmod 600 /etc/crontabs/root.sb-tmp
  mv -f /etc/crontabs/root.sb-tmp /etc/crontabs/root
  /etc/init.d/cron reload >/dev/null 2>&1 || :

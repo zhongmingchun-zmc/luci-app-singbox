@@ -8,7 +8,7 @@ for cmd in uci jsonfilter ubus sing-box init curl pidof; do ln -s "$repo/tests/m
 cat > "$root/uci.json" <<'JSON'
 {"main.active_config":"","main.auto_update":"0","main.update_cron":"0 9,19 * * *","main.startup_delay":"10","main.panel_url":"","main.boot":"1"}
 JSON
-export MOCK_ROOT="$root" SB_BASE="$root/data" SB_STATE="$root/state" SB_UCI="$root/bin/uci" SB_CORE="$root/bin/sing-box" SB_INIT="$root/bin/init" SB_CRON="$root/crontab"
+export MOCK_ROOT="$root" SB_BASE="$root/data" SB_STATE="$root/state" SB_UCI="$root/bin/uci" SB_CORE="$root/bin/sing-box" SB_INIT="$root/bin/init" SB_CRON="$root/crontab" SB_SCORE="$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh"
 PATH="$root/bin:$PATH"; export PATH
 ctl="$repo/luci-app-singbox/root/usr/libexec/singbox/control.sh"
 printf '{ "outbounds": [] }\n' > "$root/download.json"
@@ -79,6 +79,8 @@ grep -q '^0 9,19 \* \* \* /usr/libexec/singbox/update.sh' "$root/crontab"
 [ "$(grep -c 'singbox-managed' "$root/crontab")" -eq 1 ]
 "$ctl" apply-settings 1 '0 9,19 * * *' 1 '' 1 >/dev/null
 "$ctl" boot-schedule >/dev/null
+[ "$(wc -c < "$root/state/boot-token")" -eq 32 ]
+grep -Eq '^[0-9a-f]{32}$' "$root/state/boot-token"
 "$ctl" stop >/dev/null
 sleep 2
 "$ctl" status | grep -q '"state":"stopped"'
@@ -164,6 +166,14 @@ python3 -c 'import json; d=json.load(open("'$root'/uci.json")); assert d["main.a
 python3 -c 'import json; d=json.load(open("'$root'/uci.json")); assert d["main.active_config"] == "home" and d["main.auto_update"] == "0" and d["main.update_cron"] == "0 5 * * *" and d["main.startup_delay"] == "20" and d["main.panel_url"] == "" and d["main.boot"] == "1"'
 [ -f "$root/enabled" ]
 "$ctl" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["state"] == "running" and d["actual"] == "home"'
+"$ctl" save home 0 '0 5 * * *' 20 '' 1 1 | grep -q '"ok":true'
+[ "$("$SB_UCI" -q get singbox.score.enabled)" = 1 ]
+grep -q '^\* \* \* \* \* /usr/libexec/singbox/score.sh scheduled .*# singbox-score-managed$' "$root/crontab"
+grep -q '# singbox-log-managed$' "$root/crontab"
+"$ctl" save home 0 '0 5 * * *' 20 '' 1 0 | grep -q '"ok":true'
+[ "$("$SB_UCI" -q get singbox.score.enabled)" = 0 ]
+if grep -q 'singbox-score-managed' "$root/crontab"; then echo 'score cron not removed' >&2; exit 1; fi
+if "$ctl" save home 0 '0 5 * * *' 20 '' 1 2 > "$root/result"; then echo 'invalid score switch accepted' >&2; exit 1; fi
 "$ctl" stop >/dev/null
 python3 -c 'from pathlib import Path; p=Path("'$root'/state/client.log"); p.write_text("\n".join(map(str,range(520)))+"\n")'
 "$ctl" trim-logs

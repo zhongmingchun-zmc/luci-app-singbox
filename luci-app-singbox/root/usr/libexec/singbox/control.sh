@@ -9,6 +9,7 @@ STATE=${SB_STATE:-/var/run/singbox}
 UCI=${SB_UCI:-uci}
 CORE=${SB_CORE:-/usr/bin/sing-box}
 INIT=${SB_INIT:-/etc/init.d/singbox}
+SCORE=${SB_SCORE:-/usr/libexec/singbox/score.sh}
 CRON=${SB_CRON:-/etc/crontabs/root}
 MAX=10485760
 LOG_LINES=500
@@ -64,6 +65,16 @@ normalize_cron() {
 }
 valid_url() { case "$1" in http://?*|https://?*) [ ${#1} -le 2048 ] && ! printf '%s' "$1" | LC_ALL=C grep -q '[[:space:][:cntrl:]]';; *) return 1;; esac; }
 valid_panel() { case "$1" in ''|http://*|https://*) [ ${#1} -le 2048 ] && ! printf '%s' "$1" | LC_ALL=C grep -q '[[:space:][:cntrl:]]';; *) return 1;; esac; }
+random_token() {
+ rt_token=''
+ [ ! -r /proc/sys/kernel/random/uuid ] || rt_token=$(tr -d '-' < /proc/sys/kernel/random/uuid)
+ case "$rt_token" in
+  ''|*[!a-f0-9]*) rt_token=$(printf '%s %s %s' "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || :)" "$$" "$(date '+%s%N')" | sha256sum | cut -c1-32);;
+ esac
+ case "$rt_token" in ''|*[!a-f0-9]*) return 1;; esac
+ [ ${#rt_token} -eq 32 ] || return 1
+ printf '%s' "$rt_token"
+}
 cfg() { "$UCI" -q get "singbox.main.$1" 2>/dev/null || :; }
 profile() { "$UCI" -q get "singbox.$1.$2" 2>/dev/null || :; }
 exists() { [ "$("$UCI" -q get "singbox.$1" 2>/dev/null || :)" = profile ]; }
@@ -90,10 +101,12 @@ lock() {
  done
  trap 'rmdir "$STATE/lock" 2>/dev/null || :' EXIT HUP INT TERM
 }
-running_pid() {
+service_instance_pid() {
  ubus -S call service list '{"name":"singbox"}' 2>/dev/null |
-  jsonfilter -e '@.*.instances.*.pid' 2>/dev/null | head -n 1
+  jsonfilter -e "@.singbox.instances.$1.pid" 2>/dev/null | head -n 1
 }
+running_pid() { service_instance_pid main; }
+probe_pid() { service_instance_pid score_probe; }
 running_id() { [ -f "$STATE/running" ] && cat "$STATE/running" || :; }
 write_panels() {
  file=$CONFIGS/$1.json
@@ -138,7 +151,15 @@ cancel_delay() {
 }
 conflict() {
  own=$(running_pid)
- for p in $(pidof sing-box 2>/dev/null || :); do [ "$p" = "$own" ] || return 0; done
+ own_probe=$(probe_pid)
+ for p in $(pidof sing-box 2>/dev/null || :); do
+  [ "$p" = "$own" ] && continue
+  [ "$p" = "$own_probe" ] && continue
+  case "$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null || :)" in
+   *"$STATE/score-probe/config.json"*) continue;;
+  esac
+  return 0
+ done
  for s in momo openclash sing-box; do
   [ -x "/etc/init.d/$s" ] || continue
   /etc/init.d/"$s" status >/dev/null 2>&1 && return 0
@@ -181,13 +202,14 @@ wait_running() {
  return 1
 }
 wait_stopped() {
- ws_pid=$1; ws_i=0
+ ws_pid=$1; ws_probe=$2; ws_i=0
  while [ "$ws_i" -lt 10 ]; do
   ws_seen=0
   [ -z "$(running_pid)" ] || ws_seen=1
-  if [ "$ws_seen" -eq 0 ] && [ -n "$ws_pid" ]; then
+  [ -z "$(probe_pid)" ] || ws_seen=1
+  if [ "$ws_seen" -eq 0 ]; then
    for ws_proc in $(pidof sing-box 2>/dev/null || :); do
-    [ "$ws_proc" = "$ws_pid" ] && { ws_seen=1; break; }
+    if [ "$ws_proc" = "$ws_pid" ] || [ "$ws_proc" = "$ws_probe" ]; then ws_seen=1; break; fi
    done
   fi
   [ "$ws_seen" -eq 1 ] || return 0
@@ -198,8 +220,9 @@ wait_stopped() {
 }
 service_stop_wait() {
  sw_pid=$(running_pid)
+ sw_probe=$(probe_pid)
  "$INIT" stop >/dev/null 2>&1 || return 1
- wait_stopped "$sw_pid"
+ wait_stopped "$sw_pid" "$sw_probe"
 }
 service_restart_wait() {
  service_stop_wait || return 1
@@ -289,7 +312,12 @@ id_for_name() {
 }
 generated_id() {
  stamp=$(date '+%s%3N')
- case "$stamp" in *[!0-9]*|'') stamp="$(date '+%s')$(od -An -N2 -tu2 /dev/urandom | awk '{printf "%03d", $1 % 1000}')";; esac
+ case "$stamp" in
+  *[!0-9]*|'')
+   rt_seed=$(random_token 2>/dev/null || :)
+   stamp="$(date '+%s')${rt_seed%${rt_seed#???}}"
+   ;;
+ esac
  candidate=p$stamp; suffix=0
  while exists "$candidate" || [ -e "$CONFIGS/$candidate.json" ]; do
   suffix=$((suffix+1)); candidate=p${stamp}_$suffix
@@ -415,8 +443,9 @@ apply_settings() {
  ok '设置已保存'
 }
 save_config() {
- sv_id=${1:-}; sv_auto=${2:-}; sv_times=${3:-}; sv_delay=${4:-}; sv_panel=${5:-}; sv_boot=${6:-}
+ sv_id=${1:-}; sv_auto=${2:-}; sv_times=${3:-}; sv_delay=${4:-}; sv_panel=${5:-}; sv_boot=${6:-}; sv_score_enabled=${7:-}
  valid_bool "$sv_auto" && valid_bool "$sv_boot" && valid_delay "$sv_delay" && valid_panel "$sv_panel" || fail '设置参数无效'
+ [ -z "$sv_score_enabled" ] || valid_bool "$sv_score_enabled" || fail '设置参数无效'
  sv_cron=$(normalize_cron "$sv_times") || fail 'Cron 表达式必须是有效的五段式'
  sv_old_id=$(cfg active_config)
  [ -n "$sv_id" ] || sv_id=$sv_old_id
@@ -477,6 +506,13 @@ save_config() {
   log_client info "重启成功"
   printf '%s\n' "$sv_id" > "$STATE/running"
   write_panels "$sv_id"
+ fi
+ if [ -n "$sv_score_enabled" ]; then
+  "$UCI" -q get singbox.score >/dev/null 2>&1 || "$UCI" set singbox.score=score 2>/dev/null || :
+  "$UCI" set "singbox.score.enabled=$sv_score_enabled"
+  "$UCI" commit singbox || fail '保存失败'
+  chmod 600 /etc/config/singbox 2>/dev/null || :
+  [ ! -x "$SCORE" ] || "$SCORE" cron >/dev/null 2>&1 || :
  fi
  ok '配置已保存'
 }
@@ -596,12 +632,12 @@ case "$ACTION" in
   "$UCI" -q delete "singbox.$id"; "$UCI" commit singbox
   log_client info "配置已删除：$dname"; ok '已删除';;
  apply-settings) lock; apply_settings "${1:-}" "${2:-}" "${3:-}" "${4:-}" "${5:-}";;
- save) lock; save_config "${1:-}" "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}";;
+ save) lock; save_config "${1:-}" "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" "${7:-}";;
  boot-schedule)
   lock; "$INIT" enabled >/dev/null 2>&1 || exit 0
   delay=$(cfg startup_delay); valid_delay "$delay" || delay=10
   cancel_delay
-  token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  token=$(random_token) || fail '无法生成启动令牌'
   printf '%s' "$token" > "$STATE/boot-token"
   ( sleep "$delay"; "$0" boot-start "$token" >/dev/null 2>&1 ) &
   printf '%s\n' "$!" > "$STATE/boot-pid"
