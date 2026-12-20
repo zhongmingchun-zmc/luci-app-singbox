@@ -436,6 +436,111 @@ if (instance.activeTab !== 'score' || instance.loadSavedTab() !== 'score') throw
 storage['singbox-active-tab'] = 'unknown';
 if (instance.loadSavedTab() !== 'start') throw new Error('invalid saved tab should fallback to start');
 
+// Best-node list: toggle, back arrow, toast, voting threshold, and optional badges in the default list.
+if (!source.includes("'singbox-score-best-btn singbox-score-best-pc'") || !source.includes("'singbox-score-best-btn singbox-score-best-mobile'")) throw new Error('best node buttons missing');
+if (!source.includes("E('span', {}, '统计范围'), this.scoreRange, this.scoreBestBtnMobile")) throw new Error('mobile best button should sit right of statistics range');
+if (!source.includes("[this.scoreFilterBtn, this.scoreFilterResetBtn, this.scoreBestBtn]")) throw new Error('desktop best button should sit right of filter and reset');
+if (!source.includes("'class':'singbox-score-best-toggle'") || !source.includes('默认列表显示「最佳」徽章')) throw new Error('best badge checkbox missing');
+if (!source.includes('linear-gradient(135deg,#fff3b0 0%,#f7c948 55%,#e9a90c 100%)') || !source.includes('.singbox-score-best-badge{')) throw new Error('golden best badge css missing');
+if (!source.includes('.singbox-score-best-mobile{display:none}') || !source.includes('.singbox-score-best-pc{display:none !important}') || !source.includes('.singbox-score-best-mobile{display:inline-flex !important;')) throw new Error('responsive best button css missing');
+if (!source.includes('.singbox-score-range-row>.singbox-select>.singbox-select-trigger{box-sizing:border-box;height:42px;min-height:42px}') || !source.includes('.singbox-score-filter-row>.singbox-score-best-toggle{flex:0 0 auto;margin-left:auto;')) throw new Error('mobile best button alignment css missing');
+
+{
+ const savedScoreData = instance.scoreData;
+ const bestA = Object.assign({}, normal, { key:'uuid-a', uuid:'uuid-a', name:'Best-A', score:100, stars:5, best:1, best_rank:1 });
+ const bestB = Object.assign({}, normal, { key:'uuid-b', uuid:'uuid-b', server:'10.0.0.2', name:'Best-B', score:95, stars:5, current:180, aliases:1, best:1, best_rank:2 });
+ const bestC = Object.assign({}, normal, { key:'uuid-c', uuid:'uuid-c', server:'10.0.0.3', name:'Best-C', score:91, stars:5, current:210, aliases:1, best:1, best_rank:3 });
+ const otherD = Object.assign({}, normal, { key:'uuid-d', uuid:'uuid-d', server:'10.0.0.4', name:'Other-D', score:80, stars:4, current:300, aliases:1, best:0, best_rank:0 });
+ const bestData = { ok:true, generated_at:now, range:86400, bucket:900, last_round:now, best_ready:true, best_count:3, best_min_rounds:3, best_min_probes:9, best_keys:['uuid-a','uuid-b','uuid-c'], nodes:[otherD, bestC, bestA, bestB] };
+ instance.scoreBestBtn = mkEl('button');
+ instance.scoreBestBtnMobile = mkEl('button');
+ instance.scoreBestBadgeToggle = mkEl('input');
+ instance.scoreBestBadgeToggleLabel = mkEl('label');
+ instance.scoreBestView = false;
+ instance.scoreShowBestBadge = false;
+ instance.scoreData = bestData;
+ const bestRowNames = () => instance.scoreTbody.children.map(row => {
+  const nameEl = [...walk(row)].find(node => String((node.attrs || {}).class || '') === 'singbox-score-name');
+  return nameEl ? textOf(nameEl) : '';
+ }).join(',');
+ const rowBadges = row => [...walk(row)].filter(node => String((node.attrs || {}).class || '') === 'singbox-score-best-badge');
+ const tableBadgeCount = () => instance.scoreTbody.children.reduce((sum, row) => sum + rowBadges(row).length, 0);
+ instance.renderScoreTable();
+ if (bestRowNames() !== 'Other-D,Best-C,Best-A,Best-B') throw new Error('default best test order wrong: ' + bestRowNames());
+ if (tableBadgeCount() !== 0) throw new Error('best badges should be hidden by default');
+ if (instance.scoreBestBtn.attrs['data-best-view'] !== '0' || textOf(instance.scoreBestBtn) !== '查看最佳节点') throw new Error('best button default state wrong');
+ if (instance.scoreBestBadgeToggle.disabled) throw new Error('badge checkbox should be enabled when best nodes are ready');
+
+ instance.toggleScoreBestView();
+ if (!instance.scoreBestView) throw new Error('best view should activate');
+ if (!instance.lastToast || instance.lastToast.type !== 'success' || instance.lastToast.message !== '已切换到最佳节点列表，再次点击返回原始节点评分列表') throw new Error('enter best view toast wrong: ' + JSON.stringify(instance.lastToast));
+ if (bestRowNames() !== 'Best-A,Best-B,Best-C') throw new Error('best view should show top 3 in rank order: ' + bestRowNames());
+ if (tableBadgeCount() !== 3) throw new Error('best view should show badge on all three rows');
+ instance.scoreTbody.children.forEach((row, index) => {
+  const badges = rowBadges(row);
+  if (badges.length !== 1 || textOf(badges[0]) !== '最佳' || !String(badges[0].attrs.title || '').includes('最佳节点第 ' + (index + 1) + ' 名')) throw new Error('best badge wrong: ' + JSON.stringify(badges));
+ });
+ if (!textOf(instance.scoreFilterHint).includes('共 3 个最佳节点')) throw new Error('best view hint wrong: ' + textOf(instance.scoreFilterHint));
+ for (const button of [instance.scoreBestBtn, instance.scoreBestBtnMobile]) {
+  if (button.attrs['data-best-view'] !== '1' || button.attrs['aria-label'] !== '返回原始节点评分列表') throw new Error('best button back state attrs wrong');
+  if (textOf(button) !== '') throw new Error('best button should show only back arrow icon in best view');
+  const svg = [...walk(button)].find(node => node.tagName === 'SVG');
+  if (!svg || svg.children.length !== 2) throw new Error('back arrow icon missing');
+ }
+
+ instance.scoreFilterInput.value = 'Best-B';
+ instance.applyScoreFilter();
+ if (bestRowNames() !== 'Best-B' || !textOf(instance.scoreFilterHint).includes('匹配 1 个节点')) throw new Error('best view filtering failed: ' + bestRowNames());
+ instance.resetScoreFilter();
+
+ instance.toggleScoreBestView();
+ if (instance.scoreBestView) throw new Error('best view should deactivate');
+ if (!instance.lastToast || instance.lastToast.type !== 'success' || instance.lastToast.message !== '已恢复默认列表') throw new Error('leave best view toast wrong: ' + JSON.stringify(instance.lastToast));
+ if (bestRowNames() !== 'Other-D,Best-C,Best-A,Best-B') throw new Error('default list not restored: ' + bestRowNames());
+ if (tableBadgeCount() !== 0) throw new Error('default list badges should stay hidden when unchecked');
+ for (const button of [instance.scoreBestBtn, instance.scoreBestBtnMobile]) {
+  if (button.attrs['data-best-view'] !== '0' || textOf(button) !== '查看最佳节点' || button.attrs['aria-label'] !== '查看最佳节点列表') throw new Error('best button default label not restored');
+  if ([...walk(button)].some(node => node.tagName === 'SVG')) throw new Error('back arrow should be cleared after leaving best view');
+ }
+
+ instance.scoreBestBadgeToggle.checked = true;
+ instance.onScoreBestBadgeChange(true);
+ if (!instance.scoreShowBestBadge || !instance.scoreBestBadgeToggle.checked) throw new Error('badge checkbox state not stored');
+ if (bestRowNames() !== 'Other-D,Best-C,Best-A,Best-B' || tableBadgeCount() !== 3) throw new Error('checked badge should appear only on three best nodes in default list');
+ instance.scoreTbody.children.forEach(row => {
+  const name = textOf([...walk(row)].find(node => String((node.attrs || {}).class || '') === 'singbox-score-name'));
+  const count = rowBadges(row).length;
+  if ((name === 'Other-D' && count !== 0) || (name !== 'Other-D' && count !== 1)) throw new Error('default best badge placement wrong for ' + name);
+ });
+ instance.onScoreBestBadgeChange(false);
+ if (instance.scoreShowBestBadge || tableBadgeCount() !== 0) throw new Error('unchecking badge toggle should hide badges');
+
+ instance.scoreData = { ok:true, generated_at:now, range:86400, bucket:900, last_round:now, best_ready:false, best_count:3, best_min_rounds:3, best_min_probes:9, best_keys:[], nodes:[normal, missing, failed] };
+ instance.renderScoreTable();
+ if (!instance.scoreBestBadgeToggle.disabled || instance.scoreBestBadgeToggleLabel.attrs['data-disabled'] !== '1') throw new Error('badge checkbox should disable when samples are insufficient');
+ instance.toggleScoreBestView();
+ if (instance.scoreBestView) throw new Error('best view should not open with insufficient samples');
+ if (!instance.lastToast || instance.lastToast.type !== 'error' || !instance.lastToast.message.includes('样本不足') || !instance.lastToast.message.includes('3 轮')) throw new Error('insufficient sample toast wrong: ' + JSON.stringify(instance.lastToast));
+ if (bestRowNames() !== 'Node-A,Node-B,Node-F') throw new Error('insufficient sample click changed default list');
+
+ instance.scoreBestView = true;
+ instance.renderScoreTable();
+ if (!textOf(instance.scoreTbody).includes('最佳节点样本不足')) throw new Error('best view insufficient message missing: ' + textOf(instance.scoreTbody));
+ // Force a final verification table with old best-view left reset by the previous rendering.
+ instance.lastToast = null;
+ instance.toggleScoreBestView();
+ if (instance.scoreBestView || !instance.lastToast || instance.lastToast.message !== '已恢复默认列表') throw new Error('empty best view should still allow returning');
+
+ instance.scoreBestBtn = null;
+ instance.scoreBestBtnMobile = null;
+ instance.scoreBestBadgeToggle = null;
+ instance.scoreBestBadgeToggleLabel = null;
+ instance.scoreBestView = false;
+ instance.scoreShowBestBadge = false;
+ instance.scoreData = savedScoreData;
+ instance.renderScoreTable();
+}
+
 async function runAsyncTests() {
   const toast = instance.showToast('更新成功', 'success');
   if (!instance.lastToast || instance.lastToast.message !== '更新成功' || instance.lastToast.type !== 'success') throw new Error('toast state missing');

@@ -306,6 +306,19 @@ elif name == 'curl':
         sys.exit(22)
     if (root / 'slow-download').exists():
         time.sleep(1.5)
+    dump_header = None
+    if '--dump-header' in args:
+        dump_header = args[args.index('--dump-header') + 1]
+    elif '-D' in args:
+        dump_header = args[args.index('-D') + 1]
+    if dump_header:
+        headers_file = root / 'headers.txt'
+        if headers_file.exists():
+            header_text = headers_file.read_text()
+            if dump_header == '-':
+                sys.stdout.write(header_text)
+            else:
+                pathlib.Path(dump_header).write_text(header_text)
     out = args[args.index('--output') + 1] if '--output' in args else args[args.index('-o') + 1]
     shutil.copyfile(root / 'download.json', out)
 elif name == 'pidof':

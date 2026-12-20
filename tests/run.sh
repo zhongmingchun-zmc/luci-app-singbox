@@ -9,6 +9,11 @@ if grep -R -q 'singbox-lite' "$repo/luci-app-singbox"; then echo 'legacy name re
 if grep -R -q 'base64' "$repo/luci-app-singbox"; then echo 'base64 dependency remains in active package' >&2; exit 1; fi
 if grep -q 'control.sh restart' "$repo/packaging/install.sh"; then echo 'installer must not restart core' >&2; exit 1; fi
 if grep -q 'control.sh start' "$repo/luci-app-singbox/Makefile"; then echo 'package scripts must not start core' >&2; exit 1; fi
+pkg_version=$(sed -n 's/^PKG_VERSION:=//p' "$repo/luci-app-singbox/Makefile")
+pkg_release=$(sed -n 's/^PKG_RELEASE:=//p' "$repo/luci-app-singbox/Makefile")
+[ -n "$pkg_version" ] && [ -n "$pkg_release" ] || { echo 'package version missing from Makefile' >&2; exit 1; }
+grep -q "luci-app-singbox-${pkg_version}-r${pkg_release}.apk" "$repo/packaging/install.sh" || { echo 'installer must reference current APK' >&2; exit 1; }
+grep -q "'luci-app-singbox-${pkg_version}-r${pkg_release}'" "$repo/packaging/install.sh" || { echo 'installer must check current installed version' >&2; exit 1; }
 grep -q 'score.sh post-start' "$repo/luci-app-singbox/root/usr/libexec/singbox/run.sh" || { echo 'kernel start must trigger score sync' >&2; exit 1; }
 if grep -q 'API_BASE/proxies/.*/delay' "$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh"; then echo 'scoring must not call main proxy delay API' >&2; exit 1; fi
 if grep -q 'clash' "$repo/luci-app-singbox/root/usr/libexec/singbox/score.sh"; then echo 'scoring must not depend on Clash API' >&2; exit 1; fi
@@ -53,6 +58,7 @@ for file in "$repo"/luci-app-singbox/root/usr/libexec/singbox/*.sh "$repo"/luci-
 node --check "$repo/luci-app-singbox/htdocs/luci-static/resources/view/singbox/overview.js"
 node "$repo/tests/ui-draft.js"
 node "$repo/tests/ui-score.js"
+node "$repo/tests/ui-profile.js"
 if grep -q 'this.log(result.message' "$repo/luci-app-singbox/htdocs/luci-static/resources/view/singbox/overview.js"; then echo 'generic RPC success message must not be logged by UI' >&2; exit 1; fi
 if ! grep -q "require uci" "$repo/luci-app-singbox/htdocs/luci-static/resources/view/singbox/overview.js"; then echo 'UI must use LuCI uci module' >&2; exit 1; fi
 if ! grep -q "ui.showIndicator('singbox-changes'" "$repo/luci-app-singbox/htdocs/luci-static/resources/view/singbox/overview.js"; then echo 'UI must show unsaved change indicator' >&2; exit 1; fi

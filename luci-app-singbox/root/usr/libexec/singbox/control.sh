@@ -19,8 +19,19 @@ LOG_LINES=500
 case "${SB_PROBE_WAIT_SEC:-20}" in ''|*[!0-9]*) PROBE_WAIT_SEC=20;; *) PROBE_WAIT_SEC=${SB_PROBE_WAIT_SEC:-20};; esac
 ACTION=${1:-}
 shift || :
+SUB_INFO_PRESENT=0
+SUB_UPLOAD=''
+SUB_DOWNLOAD=''
+SUB_TOTAL=''
+SUB_EXPIRE=''
 
 json_quote() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\r/\\r/g; s/\t/\\t/g' | tr -d '\n'; }
+json_num_or_null() {
+ jn_val=${1:-}
+ case "$jn_val" in ''|*[!0-9]*) printf 'null'; return 0;; esac
+ [ ${#jn_val} -le 18 ] || { printf 'null'; return 0; }
+ printf '%s' "$jn_val"
+}
 json_file_string() {
  [ -f "$1" ] || { printf '""'; return; }
  trail=0
@@ -69,6 +80,64 @@ normalize_cron() {
 }
 valid_url() { case "$1" in http://?*|https://?*) [ ${#1} -le 2048 ] && ! printf '%s' "$1" | LC_ALL=C grep -q '[[:space:][:cntrl:]]';; *) return 1;; esac; }
 valid_panel() { case "$1" in ''|http://*|https://*) [ ${#1} -le 2048 ] && ! printf '%s' "$1" | LC_ALL=C grep -q '[[:space:][:cntrl:]]';; *) return 1;; esac; }
+reset_sub_info() {
+ SUB_INFO_PRESENT=0; SUB_UPLOAD=''; SUB_DOWNLOAD=''; SUB_TOTAL=''; SUB_EXPIRE=''
+}
+parse_sub_info() {
+ reset_sub_info
+ si_raw=${1:-}
+ [ -n "$si_raw" ] || return 0
+ si_header=$(printf '%s\n' "$si_raw" | awk '
+  function trim(s) { gsub(/^[ \t\r]+|[ \t\r]+$/, "", s); return s }
+  BEGIN { current = ""; final = ""; seen = 0 }
+  {
+   line = $0
+   sub(/\r$/, "", line)
+   if (tolower(substr(line, 1, 5)) == "http/") {
+    if (seen && current != "") final = current
+    current = ""
+    seen = 1
+    next
+   }
+   if (line == "") next
+   if (tolower(line) ~ /^subscription-userinfo:/) {
+    val = line
+    sub(/^[^:]*:/, "", val)
+    current = trim(val)
+   }
+  }
+  END {
+   if (current != "") final = current
+   print final
+  }') || return 0
+ [ -n "$si_header" ] || return 0
+ si_pairs=$(printf '%s\n' "$si_header" | awk -F';' '
+  function trim(s) { gsub(/^[ \t\r]+|[ \t\r]+$/, "", s); return s }
+  {
+   for (i = 1; i <= NF; i++) {
+    item = trim($i)
+    if (item == "") continue
+    eq = index(item, "=")
+    if (eq <= 1) continue
+    key = tolower(trim(substr(item, 1, eq - 1)))
+    val = trim(substr(item, eq + 1))
+    if (key != "upload" && key != "download" && key != "total" && key != "expire") continue
+    if (val !~ /^[0-9]+$/ || length(val) > 18) continue
+    print key "=" val
+   }
+  }') || return 0
+ [ -n "$si_pairs" ] || return 0
+ while IFS='=' read -r si_key si_val; do
+  case "$si_key" in
+   upload) SUB_UPLOAD=$si_val; SUB_INFO_PRESENT=1;;
+   download) SUB_DOWNLOAD=$si_val; SUB_INFO_PRESENT=1;;
+   total) SUB_TOTAL=$si_val; SUB_INFO_PRESENT=1;;
+   expire) SUB_EXPIRE=$si_val; SUB_INFO_PRESENT=1;;
+  esac
+ done <<EOF
+$si_pairs
+EOF
+}
 random_token() {
  rt_token=''
  [ ! -r /proc/sys/kernel/random/uuid ] || rt_token=$(tr -d '-' < /proc/sys/kernel/random/uuid)
@@ -504,7 +573,18 @@ list_profiles() {
  for path in "$CONFIGS"/*.json; do
   [ -e "$path" ] || continue
   id=${path##*/}; id=${id%.json}; valid_id "$id" && exists "$id" || continue
-  printf '%s{"id":"%s","name":"%s","source":"%s","updated":"%s"}' "$comma" "$id" "$(json_quote "$(profile "$id" name)")" "$(json_quote "$(profile "$id" source)")" "$(json_quote "$(profile "$id" updated)")"
+  lp_source=$(profile "$id" source)
+  lp_upload=''; lp_download=''; lp_total=''; lp_expire=''; lp_traffic_updated=''
+  if [ "$lp_source" = subscription ]; then
+   lp_upload=$(profile "$id" upload)
+   lp_download=$(profile "$id" download)
+   lp_total=$(profile "$id" total)
+   lp_expire=$(profile "$id" expire)
+   lp_traffic_updated=$(profile "$id" traffic_updated)
+  fi
+  printf '%s{"id":"%s","name":"%s","source":"%s","updated":"%s","upload":%s,"download":%s,"total":%s,"expire":%s,"traffic_updated":"%s"}' \
+   "$comma" "$id" "$(json_quote "$(profile "$id" name)")" "$(json_quote "$lp_source")" "$(json_quote "$(profile "$id" updated)")" \
+   "$(json_num_or_null "$lp_upload")" "$(json_num_or_null "$lp_download")" "$(json_num_or_null "$lp_total")" "$(json_num_or_null "$lp_expire")" "$(json_quote "$lp_traffic_updated")"
   comma=,
  done
  printf ']}\n'
@@ -550,6 +630,15 @@ save_profile() {
  "$UCI" set "singbox.$id.name=$name"
  "$UCI" set "singbox.$id.source=$source"
  if [ "$source" = subscription ]; then "$UCI" set "singbox.$id.url=$url"; else "$UCI" -q delete "singbox.$id.url" || :; fi
+ if [ "$source" = subscription ] && [ "$SUB_INFO_PRESENT" = 1 ]; then
+  if [ -n "$SUB_UPLOAD" ]; then "$UCI" set "singbox.$id.upload=$SUB_UPLOAD"; else "$UCI" -q delete "singbox.$id.upload" || :; fi
+  if [ -n "$SUB_DOWNLOAD" ]; then "$UCI" set "singbox.$id.download=$SUB_DOWNLOAD"; else "$UCI" -q delete "singbox.$id.download" || :; fi
+  if [ -n "$SUB_TOTAL" ]; then "$UCI" set "singbox.$id.total=$SUB_TOTAL"; else "$UCI" -q delete "singbox.$id.total" || :; fi
+  if [ -n "$SUB_EXPIRE" ]; then "$UCI" set "singbox.$id.expire=$SUB_EXPIRE"; else "$UCI" -q delete "singbox.$id.expire" || :; fi
+  "$UCI" set "singbox.$id.traffic_updated=$(date '+%Y-%m-%d %H:%M:%S')"
+ else
+  for su_opt in upload download total expire traffic_updated; do "$UCI" -q delete "singbox.$id.$su_opt" || :; done
+ fi
  "$UCI" set "singbox.$id.updated=$(date '+%Y-%m-%d %H:%M:%S')"
  "$UCI" commit singbox
  chmod 600 /etc/config/singbox 2>/dev/null || :
@@ -596,11 +685,13 @@ replace_file() {
 }
 stage_download() {
  sd_name=$1; sd_url=$2; sd_out=$3
+ reset_sub_info
  valid_url "$sd_url" || fail '订阅仅支持 HTTP/HTTPS URL'
  log_client info "开始下载订阅：$sd_name"
- curl --fail --silent --show-error --location --max-redirs 3 --proto '=http,https' --proto-redir '=http,https' \
-  --connect-timeout 10 --max-time 60 --max-filesize "$MAX" --output "$sd_out" "$sd_url" >/dev/null 2>&1 || fail '下载失败：请检查网络、响应状态或文件大小'
+ sd_headers=$(curl --fail --silent --show-error --location --max-redirs 3 --proto '=http,https' --proto-redir '=http,https' \
+  --connect-timeout 10 --max-time 60 --max-filesize "$MAX" --dump-header - --output "$sd_out" "$sd_url" 2>/dev/null) || fail '下载失败：请检查网络、响应状态或文件大小'
  [ "$(wc -c < "$sd_out")" -le "$MAX" ] || fail '配置超过 10 MiB'
+ parse_sub_info "$sd_headers"
  log_client info "订阅下载成功：名称=${sd_name}，链接=${sd_url}"
  check_file "$sd_out" "$sd_name"
 }
@@ -836,7 +927,13 @@ edit_profile() {
  source=$(profile "$id" source)
  if [ "$source" = subscription ]; then valid_url "$url" || fail '订阅 URL 无效'; fi
  "$UCI" set "singbox.$id.name=$name"
- if [ "$source" = subscription ]; then "$UCI" set "singbox.$id.url=$url"; fi
+ if [ "$source" = subscription ]; then
+  old_url=$(profile "$id" url)
+  "$UCI" set "singbox.$id.url=$url"
+  if [ "$url" != "$old_url" ]; then
+   for ep_opt in upload download total expire traffic_updated; do "$UCI" -q delete "singbox.$id.$ep_opt" || :; done
+  fi
+ fi
  "$UCI" commit singbox
  chmod 600 /etc/config/singbox 2>/dev/null || :
  log_client info "配置已更新：$name"

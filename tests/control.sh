@@ -21,6 +21,47 @@ case "$generated" in p[0-9]*) :;; *) echo 'timestamp ID not generated' >&2; exit
 if "$ctl" download '' 'HTTP 配置' http://example.invalid/config.json 0 > "$root/result"; then echo 'duplicate name accepted' >&2; exit 1; fi
 "$ctl" download '' 'HTTP 配置' http://example.invalid/config.json 1 | grep -q '"ok":true'
 
+# Subscription response headers persist remaining traffic and expiry metadata.
+cat > "$root/headers.txt" <<'EOF'
+HTTP/2 302
+location: https://example.invalid/config.json
+subscription-userinfo: upload=1; download=2; total=3; expire=4
+
+HTTP/2 200
+content-type: application/json
+Subscription-Userinfo: upload=1048576; download=2097152; total=10737418240; expire=1893456000
+EOF
+"$ctl" download traffic Traffic https://example.invalid/config.json 0 >/dev/null
+"$ctl" list | python3 -c '
+import json, sys
+p = next(x for x in json.load(sys.stdin)["profiles"] if x["id"] == "traffic")
+assert p["upload"] == 1048576 and p["download"] == 2097152 and p["total"] == 10737418240 and p["expire"] == 1893456000, p
+assert p["traffic_updated"], p
+'
+"$ctl" edit traffic 'Traffic Renamed' https://example.invalid/config.json >/dev/null
+"$ctl" list | python3 -c 'import json,sys; p=next(x for x in json.load(sys.stdin)["profiles"] if x["id"]=="traffic"); assert p["total"] == 10737418240 and p["expire"] == 1893456000, p'
+printf '{"traffic_update":true}\n' > "$root/download.json"
+printf 'HTTP/1.1 200 OK\r\nSubscription-Userinfo: upload = 100 ; download=200; total=1000; expire=0; ignored=abc\r\n\r\n' > "$root/headers.txt"
+"$ctl" update traffic >/dev/null
+"$ctl" list | python3 -c 'import json,sys; p=next(x for x in json.load(sys.stdin)["profiles"] if x["id"]=="traffic"); assert p["upload"] == 100 and p["download"] == 200 and p["total"] == 1000 and p["expire"] == 0, p'
+printf 'HTTP/1.1 200 OK\r\nsubscription-userinfo: total=5000; expire=1800000000\r\n\r\n' > "$root/headers.txt"
+"$ctl" update traffic | grep -q '"ok":true'
+"$ctl" list | python3 -c 'import json,sys; p=next(x for x in json.load(sys.stdin)["profiles"] if x["id"]=="traffic"); assert p["upload"] is None and p["download"] is None and p["total"] == 5000 and p["expire"] == 1800000000 and p["traffic_updated"], p'
+rm -f "$root/headers.txt"
+printf '{"traffic_update2":true}\n' > "$root/download.json"
+"$ctl" update traffic >/dev/null
+"$ctl" list | python3 -c 'import json,sys; p=next(x for x in json.load(sys.stdin)["profiles"] if x["id"]=="traffic"); assert p["upload"] is None and p["download"] is None and p["total"] is None and p["expire"] is None and p["traffic_updated"] == "", p'
+cat > "$root/headers.txt" <<'EOF'
+HTTP/1.1 200 OK
+subscription-userinfo: upload=-5; download=abc; total=123456789012345678901; expire=1700000000; x=1
+EOF
+printf '{"traffic_update3":true}\n' > "$root/download.json"
+"$ctl" update traffic >/dev/null
+"$ctl" list | python3 -c 'import json,sys; p=next(x for x in json.load(sys.stdin)["profiles"] if x["id"]=="traffic"); assert p["upload"] is None and p["download"] is None and p["total"] is None and p["expire"] == 1700000000, p'
+"$ctl" edit traffic 'Traffic Renamed' https://example.invalid/new-url >/dev/null
+"$ctl" list | python3 -c 'import json,sys; p=next(x for x in json.load(sys.stdin)["profiles"] if x["id"]=="traffic"); assert p["upload"] is None and p["download"] is None and p["total"] is None and p["expire"] is None and p["traffic_updated"] == "", p'
+rm -f "$root/headers.txt"
+
 # Stale control locks with dead PIDs or missing PID files are recovered.
 mkdir -p "$root/state/lock"; echo 999999 > "$root/state/lock/pid"
 "$ctl" edit home Home https://example.invalid/config.json >/dev/null &

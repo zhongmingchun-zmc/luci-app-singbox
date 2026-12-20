@@ -29,6 +29,9 @@ DEFAULT_INTERVAL_SEC=60
 DEFAULT_THREADS=1
 RETENTION_DAYS=30
 RANGE_DEFAULT=86400
+BEST_MIN_ROUNDS=3
+BEST_MIN_PROBES=9
+BEST_COUNT=3
 
 OWN_LOCK=0
 STORE_LOCKED=0
@@ -1021,7 +1024,7 @@ cmd_data() {
  dt_now=$(now_epoch)
  dt_last=$(last_round_ts); [ -n "$dt_last" ] || dt_last=0
  if [ ! -f "$NODES" ] || [ ! -s "$NODES" ]; then
-  printf '{"ok":true,"generated_at":%s,"range":%s,"bucket":%s,"last_round":0,"nodes":[]}\n' "$dt_now" "$dt_range" "$dt_bucket"
+  printf '{"ok":true,"generated_at":%s,"range":%s,"bucket":%s,"last_round":0,"best_ready":false,"best_count":%s,"best_min_rounds":%s,"best_min_probes":%s,"best_keys":[],"nodes":[]}\n' "$dt_now" "$dt_range" "$dt_bucket" "$BEST_COUNT" "$BEST_MIN_ROUNDS" "$BEST_MIN_PROBES"
   return 0
  fi
  dt_rid=$(running_id)
@@ -1033,7 +1036,7 @@ cmd_data() {
   [ -f "$f" ] && dt_hsig="$dt_hsig:${f##*/}:$(file_sig "$f")"
  done
  dt_tb=$((dt_now / 5))
- dt_sig="data-v3-$dt_range-$dt_tb-$(file_sig "$NODES")-$dt_last-$dt_hsig-$dt_rid-$dt_cfg"
+ dt_sig="data-v4-$dt_range-$dt_tb-$(file_sig "$NODES")-$dt_last-$dt_hsig-$dt_rid-$dt_cfg"
  cache="$STATE/score.cache.$dt_range"
  if [ -f "$cache" ] && [ ! -L "$cache" ] && [ "$(head -n 1 "$cache" 2>/dev/null)" = "SIG $dt_sig" ]; then
   tail -n +2 "$cache"
@@ -1044,8 +1047,19 @@ cmd_data() {
   [ -f "$f" ] && set -- "$@" "$f"
  done
  out="$STATE/score.data.$$"
- DT_CFG="$dt_cfg" awk -F '\t' -v now="$dt_now" -v range="$dt_range" -v bucket="$dt_bucket" -v cur_cid="$dt_rid" '
+ DT_CFG="$dt_cfg" awk -F '\t' -v now="$dt_now" -v range="$dt_range" -v bucket="$dt_bucket" -v cur_cid="$dt_rid" -v best_min_rounds="$BEST_MIN_ROUNDS" -v best_min_probes="$BEST_MIN_PROBES" -v best_count="$BEST_COUNT" '
   function jesc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/\r/, "\\r", s); gsub(/\t/, "\\t", s); return s }
+  function best_before(a, b) {
+   if (na_scint[a] != na_scint[b]) return na_scint[a] > na_scint[b]
+   if (na_avail[a] != na_avail[b]) return na_avail[a] > na_avail[b]
+   if (na_avg[a] != na_avg[b]) {
+    if (na_avg[a] < 0) return 0
+    if (na_avg[b] < 0) return 1
+    return na_avg[a] < na_avg[b]
+   }
+   if (nk[a] == nk[b]) return 0
+   return nk[a] < nk[b]
+  }
   BEGIN { cur_cfg = ENVIRON["DT_CFG"] }
   FNR == NR {
    if (NF < 1) next
@@ -1088,45 +1102,81 @@ cmd_data() {
    if (!(nkey in bmax) || b > bmax[nkey]) bmax[nkey] = b
   }
   END {
-   printf "{\"ok\":true,\"generated_at\":%d,\"range\":%d,\"bucket\":%d,\"last_round\":%d,\"nodes\":[", now, range, bucket, all_latest
    for (i = 1; i <= n; i++) {
     nkey = ncid[i] SUBSEP ns[i]
-    cfg_i = (ncid[i] == cur_cid && cur_cfg != "") ? cur_cfg : ncname[i]
-    if (cfg_i == "") cfg_i = cur_cfg
-    if (i > 1) printf ","
-    ps = probe[nkey] + 0; os = oksum[nkey] + 0; hv = hits[nkey] + 0
-    avail = (ps > 0) ? 100 * os / ps : -1
-    avg = (hv > 0) ? dsum[nkey] / hv : -1
+    ps_v = probe[nkey] + 0; os_v = oksum[nkey] + 0; hv = hits[nkey] + 0
+    avail_v = (ps_v > 0) ? 100 * os_v / ps_v : -1
+    avg_v = (hv > 0) ? dsum[nkey] / hv : -1
     lat = 0
     stab = 0
-    if (avg >= 0) {
-     lat = 100 - (avg > 100 ? (avg - 100) / 10 : 0)
+    if (avg_v >= 0) {
+     lat = 100 - (avg_v > 100 ? (avg_v - 100) / 10 : 0)
      if (lat < 0) lat = 0
-     variance = dsumsq[nkey] / hv - avg * avg
+     variance = dsumsq[nkey] / hv - avg_v * avg_v
      if (variance < 0) variance = 0
      stab = 100 - sqrt(variance) * 0.5
      if (stab < 0) stab = 0
      if (stab > 100) stab = 100
     }
-    score = (ps > 0) ? 0.65 * avail + 0.25 * lat + 0.10 * stab : -1
-    if (score >= 0 && (nkey in latest) && l_ok[nkey] + 0 == 0) score -= 10
-    if (score > 100) score = 100
-    if (score < 0 && ps > 0) score = 0
+    score_v = (ps_v > 0) ? 0.65 * avail_v + 0.25 * lat + 0.10 * stab : -1
+    if (score_v >= 0 && (nkey in latest) && l_ok[nkey] + 0 == 0) score_v -= 10
+    if (score_v > 100) score_v = 100
+    if (score_v < 0 && ps_v > 0) score_v = 0
+    na_ps[i] = ps_v; na_os[i] = os_v
+    na_avail[i] = avail_v; na_avg[i] = avg_v; na_score[i] = score_v
+    na_scint[i] = (ps_v > 0) ? int(score_v + 0.5) : -1
+    na_rounds[i] = rounds[nkey] + 0
+    cfg_i = (ncid[i] == cur_cid && cur_cfg != "") ? cur_cfg : ncname[i]
+    if (cfg_i == "") cfg_i = cur_cfg
+    na_cfg[i] = cfg_i
+    na_rank[i] = 0
+   }
+   m = 0
+   for (i = 1; i <= n; i++) {
+    if (npr[i] + 0 != 1) continue
+    if (cur_cid != "" && ncid[i] != cur_cid) continue
+    if (na_rounds[i] < best_min_rounds || na_ps[i] < best_min_probes) continue
+    if (na_os[i] <= 0 || na_scint[i] < 0) continue
+    cand[++m] = i
+   }
+   for (j = 2; j <= m; j++) {
+    v = cand[j]
+    k = j - 1
+    while (k >= 1 && best_before(v, cand[k])) { cand[k + 1] = cand[k]; k-- }
+    cand[k + 1] = v
+   }
+   best_ready = (m >= best_count)
+   if (best_ready) {
+    for (k = 1; k <= best_count; k++) na_rank[cand[k]] = k
+   }
+   printf "{\"ok\":true,\"generated_at\":%d,\"range\":%d,\"bucket\":%d,\"last_round\":%d,\"best_ready\":%s,\"best_count\":%d,\"best_min_rounds\":%d,\"best_min_probes\":%d,\"best_keys\":[", now, range, bucket, all_latest, (best_ready ? "true" : "false"), best_count, best_min_rounds, best_min_probes
+   if (best_ready) {
+    for (k = 1; k <= best_count; k++) {
+     if (k > 1) printf ","
+     printf "\"%s\"", nk[cand[k]]
+    }
+   }
+   printf "],\"nodes\":["
+   for (i = 1; i <= n; i++) {
+    nkey = ncid[i] SUBSEP ns[i]
+    if (i > 1) printf ","
+    ps_v = na_ps[i]; os_v = na_os[i]
+    avail_v = na_avail[i]; avg_v = na_avg[i]; score_v = na_score[i]
     stars = 0
-    if (score >= 90) stars = 5
-    else if (score >= 80) stars = 4
-    else if (score >= 70) stars = 3
-    else if (score >= 60) stars = 2
-    else if (score > 0) stars = 1
+    if (score_v >= 90) stars = 5
+    else if (score_v >= 80) stars = 4
+    else if (score_v >= 70) stars = 3
+    else if (score_v >= 60) stars = 2
+    else if (score_v > 0) stars = 1
     cur = "null"; curts = 0; cok = 0; cff = 0; cto = 0
     if (nkey in latest) {
      curts = latest[nkey]; cok = l_ok[nkey] + 0; cff = l_ff[nkey] + 0; cto = l_to[nkey] + 0
      if (l_med[nkey] != "-" && l_med[nkey] != "") cur = sprintf("%d", l_med[nkey] + 0)
     }
-    printf "{\"key\":\"%s\",\"uuid\":\"%s\",\"server\":\"%s\",\"port\":\"%s\",\"name\":\"%s\",\"type\":\"%s\",\"config_name\":\"%s\",\"config_id\":\"%s\",\"aliases\":%d,\"present\":%d,\"current\":%s,\"current_ok\":%d,\"current_ff\":%d,\"current_to\":%d,\"current_ts\":%d,\"availability\":%s,\"avg\":%s,\"rounds\":%d,\"probes\":%d,\"ok_probes\":%d,\"score\":%s,\"stars\":%d,\"series\":[", \
-     nk[i], nu[i], jesc(ns[i]), jesc(np[i]), nnm[i], nty[i], jesc(cfg_i), jesc(ncid[i]), nal[i] + 0, npr[i] + 0, cur, cok, cff, cto, curts, \
-     (avail >= 0 ? sprintf("%.1f", avail) : "null"), (avg >= 0 ? sprintf("%d", avg + 0.5) : "null"), \
-     rounds[nkey] + 0, ps, os, (ps > 0 ? sprintf("%d", score + 0.5) : "null"), stars
+    printf "{\"key\":\"%s\",\"uuid\":\"%s\",\"server\":\"%s\",\"port\":\"%s\",\"name\":\"%s\",\"type\":\"%s\",\"config_name\":\"%s\",\"config_id\":\"%s\",\"aliases\":%d,\"present\":%d,\"current\":%s,\"current_ok\":%d,\"current_ff\":%d,\"current_to\":%d,\"current_ts\":%d,\"availability\":%s,\"avg\":%s,\"rounds\":%d,\"probes\":%d,\"ok_probes\":%d,\"score\":%s,\"stars\":%d,\"best\":%d,\"best_rank\":%d,\"series\":[", \
+     nk[i], nu[i], jesc(ns[i]), jesc(np[i]), nnm[i], nty[i], jesc(na_cfg[i]), jesc(ncid[i]), nal[i] + 0, npr[i] + 0, cur, cok, cff, cto, curts, \
+     (avail_v >= 0 ? sprintf("%.1f", avail_v) : "null"), (avg_v >= 0 ? sprintf("%d", avg_v + 0.5) : "null"), \
+     na_rounds[i], ps_v, os_v, (ps_v > 0 ? sprintf("%d", na_scint[i]) : "null"), stars, (na_rank[i] > 0 ? 1 : 0), na_rank[i]
     first = 1
     if (nkey in bmin) {
      for (b = bmin[nkey]; b <= bmax[nkey]; b += bucket) {

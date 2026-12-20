@@ -757,4 +757,56 @@ n = next(x for x in d['nodes'] if x['server'] == '10.0.0.11')
 assert n['config_name'] == '配置\\乙4', n
 PY
 
+# Best-node election: current config, present nodes, 3 rounds and 9 probes per node.
+bnow=1800000000
+mkdir -p "$root/data5/configs" "$root/state5" "$root/score5/history"
+echo cfg > "$root/state5/running"
+"$SB_UCI" set singbox.cfg.name='最佳配置'
+"$SB_UCI" set singbox.other.name='其他配置'
+cat > "$root/score5/nodes.tsv" <<'EOF'
+key-a	uuid-a	10.0.0.1	443	Node-A	1	1	1800000000	vless	cfg	最佳配置	probe-a
+key-b	uuid-b	10.0.0.2	443	Node-B	1	1	1800000000	vless	cfg	最佳配置	probe-b
+key-c	uuid-c	10.0.0.3	443	Node-C	1	1	1800000000	vless	cfg	最佳配置	probe-c
+key-d	uuid-d	10.0.0.4	443	Node-D	1	1	1800000000	vless	cfg	最佳配置	probe-d
+key-e	uuid-e	10.0.0.5	443	Node-E	1	1	1800000000	vless	cfg	最佳配置	probe-e
+key-f	uuid-f	10.0.0.6	443	Node-F	1	1	1800000000	vless	other	其他配置	probe-f
+key-g	uuid-g	10.0.0.7	443	Node-G	1	0	1800000000	vless	cfg	最佳配置	probe-g
+EOF
+bhf="$root/score5/history/2099-01-01.tsv"
+for t in $((bnow - 1800)) $((bnow - 1200)) $((bnow - 600)); do
+ printf '%s\t10.0.0.1\t3\t100\t0\t0\tcfg\n' "$t"
+ printf '%s\t10.0.0.2\t3\t200\t0\t0\tcfg\n' "$t"
+ printf '%s\t10.0.0.3\t2\t300\t1\t0\tcfg\n' "$t"
+ printf '%s\t10.0.0.5\t0\t-\t3\t0\tcfg\n' "$t"
+ printf '%s\t10.0.0.6\t3\t50\t0\t0\tother\n' "$t"
+ printf '%s\t10.0.0.7\t3\t50\t0\t0\tcfg\n' "$t"
+done > "$bhf"
+for t in $((bnow - 1200)) $((bnow - 600)); do
+ printf '%s\t10.0.0.4\t3\t50\t0\t0\tcfg\n' "$t"
+done >> "$bhf"
+SB_NOW="$bnow" SB_BASE="$root/data5" SB_STATE="$root/state5" SB_SCORE_DIR="$root/score5" sh "$score" data 86400 > "$root/data5.json"
+python3 - "$root/data5.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d['best_ready'] is True and d['best_count'] == 3 and d['best_min_rounds'] == 3 and d['best_min_probes'] == 9, d
+assert d['best_keys'] == ['key-a', 'key-b', 'key-c'], d['best_keys']
+by = {n['key']: n for n in d['nodes']}
+for key, rank in [('key-a', 1), ('key-b', 2), ('key-c', 3)]:
+    n = by[key]
+    assert n['best'] == 1 and n['best_rank'] == rank, n
+for key in ['key-d', 'key-e', 'key-f', 'key-g']:
+    n = by[key]
+    assert n['best'] == 0 and n['best_rank'] == 0, n
+assert by['key-a']['score'] == 100 and by['key-b']['score'] == 98 and by['key-c']['score'] == 73, by
+PY
+SB_NOW="$((bnow + 2400))" SB_BASE="$root/data5" SB_STATE="$root/state5" SB_SCORE_DIR="$root/score5" sh "$score" data 3600 > "$root/data5b.json"
+python3 - "$root/data5b.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d['best_ready'] is False and d['best_keys'] == [], d
+assert all(n['best'] == 0 and n['best_rank'] == 0 for n in d['nodes']), d['nodes']
+PY
+mkdir -p "$root/state6" "$root/score6"
+SB_NOW="$bnow" SB_SCORE_DIR="$root/score6" SB_STATE="$root/state6" sh "$score" data 86400 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["best_ready"] is False and d["best_keys"] == [] and d["best_count"] == 3 and d["best_min_rounds"] == 3 and d["best_min_probes"] == 9, d'
+
 echo 'Score tests passed'
