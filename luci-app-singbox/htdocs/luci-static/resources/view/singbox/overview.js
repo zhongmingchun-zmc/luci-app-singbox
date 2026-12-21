@@ -254,21 +254,25 @@ const profileSizeText = profile => {
  const text = kb >= 10 ? String(Math.round(kb)) : String(Number(kb.toFixed(1)));
  return text + ' KB';
 };
+const profileMobileMetaItem = (label, value, extraClass) => E('div', { 'class':'singbox-profile-mobile-meta-item' + (extraClass ? ' ' + extraClass : '') }, [
+ E('span', { 'class':'singbox-profile-mobile-meta-label' }, label),
+ E('span', { 'class':'singbox-profile-mobile-meta-value' }, value)
+]);
 const profileTrafficInfo = profile => {
  const isSubscription = Boolean(profile && profile.source === 'subscription');
  const hasInfo = isSubscription && Boolean(profile.traffic_updated || profile.upload != null || profile.download != null || profile.total != null || profile.expire != null);
- if (!hasInfo) return { text:'--', title:isSubscription ? '尚未获取到订阅流量信息，请点击「更新」' : '本地文件无订阅流量信息', empty:true };
+ if (!hasInfo) return { text:'-', title:isSubscription ? '尚未获取到订阅流量信息，请点击「更新」' : '本地文件无订阅流量信息', empty:true };
  const total = profile.total == null || profile.total === '' ? null : Number(profile.total);
  const hasUsed = profile.upload != null || profile.download != null;
  const upload = Math.max(0, Number(profile.upload) || 0);
  const download = Math.max(0, Number(profile.download) || 0);
  const used = upload + download;
  if (total == null || !isFinite(total) || total < 0) {
-  if (!hasUsed) return { text:'--', title:'订阅响应未提供可用流量信息', empty:true, percent:null };
+  if (!hasUsed) return { text:'-', title:'订阅响应未提供可用流量信息', empty:true, percent:null };
   return { text:fmtTrafficBytes(used) + ' / --', title:'已用 ' + fmtTrafficBytes(used) + '，总量未知', empty:false, muted:true, percent:null };
  }
  if (total === 0) return { text:(hasUsed ? fmtTrafficBytes(used) : '--') + ' / 不限', title:(hasUsed ? '已用 ' + fmtTrafficBytes(used) + '，' : '') + '订阅未设置流量上限', empty:false, percent:null };
- if (!hasUsed) return { text:'-- / ' + fmtTrafficBytes(total), title:'已用流量未知，总量 ' + fmtTrafficBytes(total), empty:false, muted:true, percent:null };
+ if (!hasUsed) return { text:'- / ' + fmtTrafficBytes(total), title:'已用流量未知，总量 ' + fmtTrafficBytes(total), empty:false, muted:true, percent:null };
  const remaining = Math.max(0, total - used);
  const percent = total > 0 ? Math.max(0, Math.min(100, remaining / total * 100)) : null;
  const color = trafficRemainingColor(percent);
@@ -445,7 +449,7 @@ const SCORE_TABLE_CSS = '#singbox-score-table{width:100% !important;min-width:96
  + '#singbox-score-table th:nth-child(1),#singbox-score-table td:nth-child(1){text-align:left}'
  + '#singbox-score-table th:nth-child(2),#singbox-score-table td:nth-child(2){text-align:left}'
  + '#singbox-score-table thead th>span.singbox-score-sort-wrap{position:relative;display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;line-height:1}'
- + '#singbox-score-table thead th{cursor:pointer;user-select:none;white-space:nowrap;color:#374151}'
+ + '#singbox-score-table thead th{position:sticky;top:0;z-index:5;background:#fff;box-shadow:inset 0 -1px 0 #e5e7eb;cursor:pointer;user-select:none;white-space:nowrap;color:#374151}'
  + '#singbox-score-table thead th:hover{color:#2563eb}'
  + '#singbox-score-table tbody tr.singbox-score-row{cursor:pointer}'
  + '#singbox-score-table tbody tr.singbox-score-row:hover{background:#f8fafc}'
@@ -590,14 +594,15 @@ const TOAST_CSS = '#singbox-toast-wrap{position:fixed;left:0;right:0;top:34vh;tr
  + '.singbox-toast-error .singbox-toast-icon{color:#dc2626}'
  + '.singbox-toast-text{min-width:0;overflow-wrap:anywhere}'
  + '@keyframes singbox-toast-in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:translateY(0)}}';
-const PROFILE_TABLE_CSS = '#singbox-profile-table{width:1052px !important;min-width:0 !important;max-width:100% !important;table-layout:fixed}'
+const PROFILE_TABLE_CSS = '#singbox-profile-table{width:100% !important;min-width:960px !important;max-width:none !important;table-layout:fixed}'
  + '#singbox-profile-table th,#singbox-profile-table td{vertical-align:middle !important}'
  + '#singbox-profile-table thead th{line-height:1}'
  + '.singbox-profile-name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;overflow-wrap:normal;line-height:1.35}'
  + '.singbox-profile-toolbar-hint{font-size:12px;line-height:1.4;color:#6b7280;min-width:0}'
- + '.singbox-profile-type-badge{display:inline-flex;align-items:center;justify-content:center;height:20px;padding:0 7px;border-radius:10px;border:1px solid #e5e7eb;background:#f3f4f6;color:#4b5563;font-size:11px;line-height:1;white-space:nowrap}'
+ + '.singbox-profile-type-badge,.singbox-profile-format{height:20px;padding:0 7px;font-size:11px;line-height:1;font-weight:500;font-family:inherit}'
+ + '.singbox-profile-type-badge{display:inline-flex;align-items:center;justify-content:center;border-radius:10px;border:1px solid #e5e7eb;background:#f3f4f6;color:#4b5563;white-space:nowrap}'
  + '.singbox-profile-type-badge.is-link{border-color:#bfdbfe;background:#eff6ff;color:#1d4ed8}'
- + '.singbox-profile-format{display:inline-flex;align-items:center;justify-content:center;height:18px;padding:0 6px;border-radius:9px;background:#eef2ff;border:1px solid #c7d2fe;color:#4338ca;font-size:11px;line-height:1;font-weight:600;white-space:nowrap}'
+ + '.singbox-profile-format{display:inline-flex;align-items:center;justify-content:center;border-radius:9px;background:#eef2ff;border:1px solid #c7d2fe;color:#4338ca;white-space:nowrap}'
  + '.singbox-profile-format.is-empty{background:#f3f4f6;border-color:#e5e7eb;color:#9ca3af}'
  + '.singbox-profile-size,.singbox-profile-traffic-text{font-size:12px;color:#374151;white-space:nowrap;font-variant-numeric:tabular-nums}'
  + '.singbox-profile-traffic-text{min-width:0;overflow:hidden;text-overflow:ellipsis}'
@@ -607,10 +612,11 @@ const PROFILE_TABLE_CSS = '#singbox-profile-table{width:1052px !important;min-wi
  + '.singbox-profile-metric.is-empty{color:#9ca3af}'
  + '.singbox-profile-metric.is-expired{color:#dc2626;font-weight:600}'
  + '.singbox-profile-mobile-expire-label{display:none}'
- + '.singbox-profile-updated{font-size:12px;color:#525f7f;white-space:nowrap;font-variant-numeric:tabular-nums}'
+ + '.singbox-profile-updated{display:inline-block;max-width:100%;font-size:12px;color:#525f7f;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;vertical-align:middle}'
  + '.singbox-profile-updated.is-empty{color:#9ca3af}'
  + '.singbox-profile-actions{display:flex;justify-content:center;gap:4px;flex-wrap:nowrap}'
  + '.singbox-profile-actions .btn{flex:0 0 auto;margin:0 !important;padding-left:8px;padding-right:8px;white-space:nowrap}'
+ + '.singbox-profile-cell-mobile-meta{display:none}'
  + '#singbox-profile-table tbody tr.singbox-profile-empty>td{padding:18px 8px !important;color:#6b7280;text-align:center !important}'
  + '@media (max-width:760px){'
  + '.singbox-profile-panel{height:auto !important;min-height:0 !important;max-height:none !important;padding:12px !important;gap:10px !important;overflow:visible !important}'
@@ -621,25 +627,31 @@ const PROFILE_TABLE_CSS = '#singbox-profile-table{width:1052px !important;min-wi
  + '#singbox-profile-table{display:block !important;width:100% !important;min-width:0 !important;max-width:100% !important;table-layout:auto;border-collapse:separate;border-spacing:0}'
  + '#singbox-profile-table colgroup,#singbox-profile-table thead{display:none}'
  + '#singbox-profile-table tbody{display:flex !important;flex-direction:column;gap:10px}'
- + '#singbox-profile-table tbody tr.singbox-profile-row{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:9px 6px;box-sizing:border-box;padding:12px;border:1px solid #e5e7eb;border-radius:12px;background:#fff;box-shadow:0 1px 3px rgba(15,23,42,.06)}'
+ + '#singbox-profile-table tbody tr.singbox-profile-row{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:10px 6px;box-sizing:border-box;padding:12px;border:1px solid #e5e7eb;border-radius:12px;background:#fff;box-shadow:0 1px 3px rgba(15,23,42,.06)}'
  + '#singbox-profile-table tbody tr.singbox-profile-row>td{display:block;box-sizing:border-box;min-width:0;padding:0 !important;border:0;text-align:left !important;vertical-align:top !important;font-size:12px;line-height:16px}'
  + '#singbox-profile-table tbody tr.singbox-profile-row>td[data-label]::before{content:attr(data-label);display:block;height:12px;margin-bottom:4px;font-size:10px;font-weight:400;line-height:12px;color:#6b7280;white-space:nowrap}'
- + '#singbox-profile-table td.singbox-profile-cell-name{grid-column:1 / span 8;grid-row:1}'
+ + '#singbox-profile-table td.singbox-profile-cell-name{grid-column:1 / span 8;grid-row:1;min-height:28px}'
  + '#singbox-profile-table td.singbox-profile-cell-name .singbox-profile-name{display:block;min-width:0;font-size:12px;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;overflow-wrap:normal}'
- + '#singbox-profile-table td.singbox-profile-cell-traffic{grid-column:1 / span 8;grid-row:2;min-height:30px;display:flex !important;align-items:center;justify-content:center}'
- + '#singbox-profile-table td.singbox-profile-cell-traffic::before{display:none}'
- + '#singbox-profile-table td.singbox-profile-cell-traffic .singbox-profile-traffic{justify-content:center}'
- + '#singbox-profile-table td.singbox-profile-cell-expire{grid-column:1 / span 8;grid-row:3;min-height:22px;display:flex !important;align-items:center;justify-content:center;gap:4px}'
- + '#singbox-profile-table td.singbox-profile-cell-expire::before{display:none}'
+ + '#singbox-profile-table td.singbox-profile-cell-traffic{grid-column:1 / span 8;grid-row:2;min-height:28px;display:flex !important;align-items:center;justify-content:flex-start}'
+ + '#singbox-profile-table td.singbox-profile-cell-traffic::before{display:none !important}'
+ + '#singbox-profile-table td.singbox-profile-cell-traffic .singbox-profile-traffic{justify-content:flex-start}'
+ + '#singbox-profile-table td.singbox-profile-cell-expire{grid-column:1 / span 8;grid-row:3;min-height:28px;display:flex !important;align-items:center;justify-content:flex-start;gap:5px;white-space:nowrap}'
+ + '#singbox-profile-table td.singbox-profile-cell-expire::before{display:none !important}'
  + '#singbox-profile-table td.singbox-profile-cell-expire .singbox-profile-mobile-expire-label{display:inline;font-size:11px;line-height:16px;color:#6b7280;white-space:nowrap}'
- + '#singbox-profile-table td.singbox-profile-cell-source{grid-column:1 / span 2;grid-row:4;min-height:32px;text-align:center !important}'
- + '#singbox-profile-table td.singbox-profile-cell-format{grid-column:3 / span 2;grid-row:4;min-height:32px;text-align:center !important}'
- + '#singbox-profile-table td.singbox-profile-cell-size{grid-column:5 / span 2;grid-row:4;min-height:32px;text-align:center !important}'
- + '#singbox-profile-table .singbox-profile-type-badge,#singbox-profile-table .singbox-profile-format{height:18px;padding:0 4px;font-size:10px}'
+ + '#singbox-profile-table td.singbox-profile-cell-source,#singbox-profile-table td.singbox-profile-cell-format,#singbox-profile-table td.singbox-profile-cell-size,#singbox-profile-table td.singbox-profile-cell-updated{display:none !important}'
+ + '#singbox-profile-table tbody tr.singbox-profile-row.is-local>td.singbox-profile-cell-traffic,#singbox-profile-table tbody tr.singbox-profile-row.is-local>td.singbox-profile-cell-expire{display:none !important}'
+ + '#singbox-profile-table tbody tr.singbox-profile-row.is-local>td.singbox-profile-cell-mobile-meta{grid-row:2}'
+ + '#singbox-profile-table tbody tr.singbox-profile-row.is-local>td.singbox-profile-cell-actions{grid-row:1 / span 2}'
+ + '#singbox-profile-table .singbox-profile-type-badge,#singbox-profile-table .singbox-profile-format{height:18px;padding:0 3px;font-size:10px;line-height:1;font-weight:500;font-family:inherit}'
  + '#singbox-profile-table .singbox-profile-size{font-size:11px}'
- + '#singbox-profile-table td.singbox-profile-cell-updated{grid-column:7 / span 6;grid-row:4;min-height:32px;text-align:center !important;font-size:11px !important;line-height:16px !important;white-space:nowrap !important}'
- + '#singbox-profile-table td.singbox-profile-cell-updated .singbox-profile-updated{font-size:11px}'
- + '#singbox-profile-table tbody tr.singbox-profile-row>td.singbox-profile-cell-actions{grid-column:9 / span 4;grid-row:1 / span 3;display:flex;flex-direction:column;justify-content:center;align-items:stretch}'
+ + '#singbox-profile-table td.singbox-profile-cell-mobile-meta{display:block !important;grid-column:1 / span 8;grid-row:4;min-height:32px;text-align:left !important}'
+ + '#singbox-profile-table .singbox-profile-mobile-meta{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:start;column-gap:8px;width:100%}'
+ + '#singbox-profile-table .singbox-profile-mobile-meta-item{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0;text-align:left}'
+ + '#singbox-profile-table .singbox-profile-mobile-meta-label{display:block;font-size:10px;line-height:12px;color:#6b7280;white-space:nowrap}'
+ + '#singbox-profile-table .singbox-profile-mobile-meta-value{display:flex;align-items:center;min-width:0;max-width:100%;font-size:11px;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
+ + '#singbox-profile-table .singbox-profile-mobile-meta-item.is-updated{text-align:left}'
+ + '#singbox-profile-table .singbox-profile-mobile-meta-item.is-updated .singbox-profile-mobile-meta-value{display:block;font-size:11px;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}'
+ + '#singbox-profile-table tbody tr.singbox-profile-row>td.singbox-profile-cell-actions{grid-column:9 / span 4;grid-row:1 / span 4;display:flex;flex-direction:column;justify-content:center;align-items:stretch}'
  + '#singbox-profile-table .singbox-profile-actions{display:grid !important;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px !important;width:100%;margin:0}'
  + '#singbox-profile-table .singbox-profile-actions .btn{width:100%;min-width:0;margin:0 !important;padding:.3rem .15rem;font-size:12px;line-height:1.2}'
  + '#singbox-profile-table tbody tr.singbox-profile-empty{display:block;padding:18px 8px;border:1px dashed #d1d5db;border-radius:10px;background:#f9fafb;text-align:center;color:#6b7280}'
@@ -647,11 +659,10 @@ const PROFILE_TABLE_CSS = '#singbox-profile-table{width:1052px !important;min-wi
  + '}'
  + '@media (max-width:360px){'
  + '#singbox-profile-table tbody tr.singbox-profile-row{gap:8px 5px;padding:9px 10px}'
- + '#singbox-profile-table td.singbox-profile-cell-updated{font-size:10px !important}'
- + '#singbox-profile-table td.singbox-profile-cell-updated .singbox-profile-updated{font-size:10px}'
+ + '#singbox-profile-table .singbox-profile-mobile-meta-item.is-updated .singbox-profile-mobile-meta-value{font-size:10px}'
  + '#singbox-profile-table .singbox-profile-type-badge,#singbox-profile-table .singbox-profile-format{font-size:9px;padding:0 2px}'
  + '#singbox-profile-table .singbox-profile-size{font-size:9px}'
- + '#singbox-profile-table tbody tr.singbox-profile-row>td[data-label]::before{font-size:9px}'
+ + '#singbox-profile-table .singbox-profile-mobile-meta-label{font-size:9px}'
  + '#singbox-profile-table .singbox-profile-actions{gap:5px !important}'
  + '#singbox-profile-table .singbox-profile-actions .btn{padding:.26rem .1rem;font-size:11px}'
  + '}';
@@ -699,7 +710,9 @@ return view.extend({
   this.profileRows = E('tbody', { style:'display:table-row-group' });
   this.profileStatusLine = E('div', { 'class':'singbox-score-status-line singbox-profile-status-line', style:'font-size:13px;color:#525f7f;line-height:1.5;flex:0 0 auto;min-height:20px' });
   const profileHeadRow = E('tr', {}, [['名称','left'],['来源类型','center'],['文件类型','center'],['文件大小','center'],['流量','center'],['到期时间','center'],['最近更新','center'],['操作','center']].map(([label,align]) => E('th', { style:'text-align:' + align }, label)));
-  const profileList = buildListTable('singbox-profile-table', ['240px','72px','64px','72px','140px','136px','136px','192px'], profileHeadRow, this.profileRows, {
+  const narrowColumnWidth = 'calc(12.85714% - 25.71428px)';
+  const actionColumnWidth = 'calc(10% + 180px)';
+  const profileList = buildListTable('singbox-profile-table', [narrowColumnWidth,narrowColumnWidth,narrowColumnWidth,narrowColumnWidth,narrowColumnWidth,narrowColumnWidth,narrowColumnWidth,actionColumnWidth], profileHeadRow, this.profileRows, {
    tableStyle:'display:table;margin:0',
    wrapStyle:'flex:1 1 auto;min-height:0'
   });
@@ -1006,23 +1019,30 @@ return view.extend({
    const typeClass = 'singbox-profile-type-badge' + (isSub ? ' is-link' : '');
    const formatText = profileFormatText(p);
    const sizeText = profileSizeText(p);
-   const trafficRing = buildTrafficRing(traffic);
-   return E('tr', { 'class':'singbox-profile-row' }, [
+   const trafficRing = isSub ? buildTrafficRing(traffic) : null;
+   const mobileMeta = E('td', { 'class':'singbox-profile-cell-mobile-meta' }, E('div', { 'class':'singbox-profile-mobile-meta' }, [
+    profileMobileMetaItem('来源类型', E('span', { 'class':typeClass }, typeBadge)),
+    profileMobileMetaItem('文件类型', E('span', { 'class':'singbox-profile-format' + (formatText === '--' ? ' is-empty' : '') }, formatText)),
+    profileMobileMetaItem('文件大小', E('span', { 'class':'singbox-profile-size' + (sizeText === '--' ? ' is-empty' : '') }, sizeText)),
+    profileMobileMetaItem('最近更新', E('span', { 'class':'singbox-profile-updated' + (p.updated ? '' : ' is-empty') }, p.updated || '-'), 'is-updated')
+   ]));
+   return E('tr', { 'class':'singbox-profile-row' + (isSub ? '' : ' is-local') }, [
     E('td', { 'class':'singbox-profile-cell-name', style:'text-align:left' }, [
      E('span', { 'class':'singbox-profile-name', title:p.name }, p.name)
     ]),
     E('td', { 'class':'singbox-profile-cell-source', 'data-label':'来源类型', style:'text-align:center' }, E('span', { 'class':typeClass }, typeBadge)),
     E('td', { 'class':'singbox-profile-cell-format', 'data-label':'文件类型', style:'text-align:center' }, E('span', { 'class':'singbox-profile-format' + (formatText === '--' ? ' is-empty' : '') }, formatText)),
     E('td', { 'class':'singbox-profile-cell-size', 'data-label':'文件大小', style:'text-align:center' }, E('span', { 'class':'singbox-profile-size' + (sizeText === '--' ? ' is-empty' : '') }, sizeText)),
-    E('td', { 'class':'singbox-profile-cell-traffic', 'data-label':'流量', style:'text-align:center' }, E('span', { 'class':'singbox-profile-traffic', title:traffic.title }, [
-     trafficRing,
-     E('span', { 'class':'singbox-profile-traffic-text' + (traffic.empty || traffic.muted ? ' is-empty' : '') }, traffic.text)
-    ].filter(Boolean))),
-    E('td', { 'class':'singbox-profile-cell-expire', 'data-label':'到期时间', style:'text-align:center' }, [
-     E('span', { 'class':'singbox-profile-mobile-expire-label' }, '到期'),
-     E('span', { 'class':'singbox-profile-metric' + (expire.empty ? ' is-empty' : '') + (expire.expired ? ' is-expired' : ''), title:expire.title }, expire.text)
-    ]),
+    E('td', { 'class':'singbox-profile-cell-traffic', 'data-label':'流量', style:'text-align:center' }, isSub ? E('span', { 'class':'singbox-profile-traffic', title:traffic.title }, [
+     E('span', { 'class':'singbox-profile-traffic-text' + (traffic.empty || traffic.muted ? ' is-empty' : '') }, traffic.text),
+     trafficRing
+    ].filter(Boolean)) : null),
+    E('td', { 'class':'singbox-profile-cell-expire', 'data-label':'到期时间', style:'text-align:center' }, isSub ? [
+     E('span', { 'class':'singbox-profile-mobile-expire-label' }, '到期时间'),
+     E('span', { 'class':'singbox-profile-metric' + (expire.empty ? ' is-empty' : '') + (expire.expired ? ' is-expired' : ''), title:expire.title }, expire.empty ? '-' : expire.text)
+    ] : null),
     E('td', { 'class':'singbox-profile-cell-updated', 'data-label':'最近更新', style:'text-align:center' }, E('span', { 'class':'singbox-profile-updated' + (p.updated ? '' : ' is-empty') }, p.updated || '--')),
+    mobileMeta,
     E('td', { 'class':'singbox-profile-cell-actions', style:'text-align:center' }, actions)
    ]);
   }) : [E('tr', { 'class':'singbox-profile-empty' }, E('td', { colspan:8, style:'text-align:center' }, '暂无配置'))]));

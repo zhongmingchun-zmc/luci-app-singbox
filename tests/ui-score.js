@@ -160,6 +160,7 @@ if (!source.includes('const createSelect =') || !source.includes('.singbox-selec
 if (!source.includes("'更新配置并重启'") || !source.includes('methods.update_restart')) throw new Error('update-restart dashboard control missing');
 if (!source.includes('singbox-score-spinner') || !source.includes('singbox-score-filter-btn:focus')) throw new Error('spinner or filter button css missing');
 if (!source.includes('#singbox-score-table th,#singbox-score-table td{padding:7px 6px !important;vertical-align:middle !important;text-align:center}') || !source.includes("'class':'singbox-score-sort-wrap'") || !source.includes('.singbox-score-sort{position:absolute;left:calc(100% + 3px);')) throw new Error('score column headers and values should share the same center line');
+if (!source.includes('#singbox-score-table thead th{position:sticky;top:0;z-index:5;background:#fff;box-shadow:inset 0 -1px 0 #e5e7eb;cursor:pointer;')) throw new Error('score table header should stay sticky and clickable');
 if (!source.includes('#singbox-toast-wrap{position:fixed;left:0;right:0;top:34vh;transform:translateY(-50%);') || source.includes('#singbox-toast-wrap{position:fixed;inset:0;')) throw new Error('toast should sit at the tab row height');
 if (!source.includes("'仪表盘'") || source.includes("'运行状态'")) throw new Error('dashboard heading wrong');
 if (!source.includes('padding-left:clamp(2rem,10vw,12rem)')) throw new Error('tab bar should align with panel content');
