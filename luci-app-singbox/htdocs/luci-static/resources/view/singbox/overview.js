@@ -6,7 +6,7 @@
 'require uci';
 
 const methods = {};
-const params = { view: ['id'], edit: ['id','name','url'], log_write: ['level','message'], log_clear: ['kind'], download: ['id','name','url','replace'], update: ['id'], delete: ['id'], select: ['id','apply'], settings: ['auto','times','delay','panel','boot'], save: ['id','auto','times','delay','panel','boot','score_enabled'], upload_chunk: ['token','data'], upload_finish: ['token','id','name','replace','source','url'], upload_abort: ['token'], score_data: ['range'], score_test_node: ['server'], score_save_settings: ['enabled','url','timeout','interval','threads'] };
+const params = { view: ['id'], edit: ['id','name','url'], log_write: ['level','message'], log_clear: ['kind'], download: ['id','name','url','replace'], update: ['id'], delete: ['id'], select: ['id','apply'], settings: ['auto','times','delay','panel','boot'], save: ['id','auto','times','delay','panel','boot','score_enabled'], upload_chunk: ['token','data'], upload_finish: ['token','id','name','replace','source','url'], upload_abort: ['token'], score_data: ['range'], score_test_node: ['key'], score_save_settings: ['enabled','url','timeout','interval','threads'] };
 for (const method of ['status','profiles','view','edit','logs','log_write','log_clear','download','update','update_restart','select','start','stop','restart','delete','settings','save','upload_begin','upload_chunk','upload_finish','upload_abort','score_status','score_data','score_run','score_test_node','score_sync','score_delete_missing','score_save_settings'])
  methods[method] = rpc.declare({ object: 'singbox', method, params: params[method] || [] });
 const LEVELS = ['trace','debug','info','warn','error','fatal','panic'];
@@ -185,6 +185,20 @@ const createSelect = (options, opts) => {
 const SCORE_RANGES = [[3600,'1小时'],[21600,'6小时'],[86400,'24小时'],[604800,'7天'],[2592000,'30天']];
 const SCORE_SETTINGS_INTERVALS = [[15,'15 秒'],[30,'30 秒'],[60,'1 分钟'],[300,'5 分钟'],[600,'10 分钟'],[900,'15 分钟'],[1800,'30 分钟'],[3600,'60 分钟']];
 const SCORE_DEFAULTS = { url:'http://www.gstatic.com/generate_204', timeout_ms:2000, interval_sec:60, threads:1 };
+const LIST_TABLE_CSS = '.singbox-list-table{width:100% !important;min-width:960px;table-layout:fixed;margin:0}'
+ + '.singbox-list-table th,.singbox-list-table td{padding:7px 6px !important;vertical-align:middle !important;text-align:center}'
+ + '.singbox-list-table thead th{white-space:nowrap;color:#374151}'
+ + '.singbox-list-table-wrap{width:100%;overflow-y:scroll !important;scrollbar-gutter:stable;-webkit-overflow-scrolling:touch;box-sizing:border-box}';
+const buildListTable = (id, widths, headRow, tbody, opts) => {
+ opts = opts || {};
+ const table = E('table', { id, 'class':'table singbox-list-table', style:opts.tableStyle || 'display:table;margin:0' }, [
+  E('colgroup', {}, widths.map(w => E('col', { style:'width:' + w }))),
+  E('thead', {}, headRow),
+  tbody
+ ]);
+ const wrap = E('div', { id:id + '-wrap', 'class':'singbox-list-table-wrap', style:opts.wrapStyle || '' }, table);
+ return { wrap, table };
+};
 const SCORE_DATA_REFRESH_MS = 15000;
 const SCORE_BEST_COUNT = 3;
 const SCORE_BEST_MIN_ROUNDS = 3;
@@ -219,20 +233,52 @@ const fmtTrafficBytes = bytes => {
  const text = i === 0 ? String(Math.round(n)) : String(Number(n.toFixed(2)));
  return text + ' ' + units[i];
 };
+const trafficRemainingColor = percent => {
+ const value = Number(percent);
+ if (!isFinite(value)) return '#94a3b8';
+ if (value >= 80) return '#16a34a';
+ if (value >= 60) return '#2563eb';
+ if (value >= 40) return '#ca8a04';
+ return '#dc2626';
+};
+const profileFormatText = profile => {
+ const value = String(profile && profile.format || '').trim().toUpperCase();
+ return value || '--';
+};
+const profileSizeText = profile => {
+ if (!profile || profile.size == null || profile.size === '') return '--';
+ const size = Number(profile && profile.size);
+ if (!isFinite(size) || size < 0) return '--';
+ if (size === 0) return '0 KB';
+ const kb = size / 1024;
+ const text = kb >= 10 ? String(Math.round(kb)) : String(Number(kb.toFixed(1)));
+ return text + ' KB';
+};
 const profileTrafficInfo = profile => {
  const isSubscription = Boolean(profile && profile.source === 'subscription');
  const hasInfo = isSubscription && Boolean(profile.traffic_updated || profile.upload != null || profile.download != null || profile.total != null || profile.expire != null);
  if (!hasInfo) return { text:'--', title:isSubscription ? '尚未获取到订阅流量信息，请点击「更新」' : '本地文件无订阅流量信息', empty:true };
  const total = profile.total == null || profile.total === '' ? null : Number(profile.total);
- if (total == null || !isFinite(total) || total < 0) return { text:'--', title:'订阅响应未提供总流量', empty:true };
- if (total === 0) return { text:'不限', title:'订阅未设置流量上限', empty:false };
+ const hasUsed = profile.upload != null || profile.download != null;
  const upload = Math.max(0, Number(profile.upload) || 0);
  const download = Math.max(0, Number(profile.download) || 0);
  const used = upload + download;
+ if (total == null || !isFinite(total) || total < 0) {
+  if (!hasUsed) return { text:'--', title:'订阅响应未提供可用流量信息', empty:true, percent:null };
+  return { text:fmtTrafficBytes(used) + ' / --', title:'已用 ' + fmtTrafficBytes(used) + '，总量未知', empty:false, muted:true, percent:null };
+ }
+ if (total === 0) return { text:(hasUsed ? fmtTrafficBytes(used) : '--') + ' / 不限', title:(hasUsed ? '已用 ' + fmtTrafficBytes(used) + '，' : '') + '订阅未设置流量上限', empty:false, percent:null };
+ if (!hasUsed) return { text:'-- / ' + fmtTrafficBytes(total), title:'已用流量未知，总量 ' + fmtTrafficBytes(total), empty:false, muted:true, percent:null };
  const remaining = Math.max(0, total - used);
- const detail = ['剩余流量 ' + fmtTrafficBytes(remaining), '已用 ' + fmtTrafficBytes(used), '总量 ' + fmtTrafficBytes(total)];
+ const percent = total > 0 ? Math.max(0, Math.min(100, remaining / total * 100)) : null;
+ const color = trafficRemainingColor(percent);
+ const detail = [
+  '已用 ' + fmtTrafficBytes(used) + '（上传 ' + fmtTrafficBytes(upload) + '，下载 ' + fmtTrafficBytes(download) + '）',
+  '总量 ' + fmtTrafficBytes(total),
+  '剩余 ' + fmtTrafficBytes(remaining) + '（' + Math.round(percent) + '%）'
+ ];
  if (profile.traffic_updated) detail.push('更新于 ' + profile.traffic_updated);
- return { text:fmtTrafficBytes(remaining), title:detail.join('，'), empty:false };
+ return { text:fmtTrafficBytes(used) + ' / ' + fmtTrafficBytes(total), title:detail.join('，'), empty:false, percent, color, remaining, used, total };
 };
 const profileExpireInfo = profile => {
  if (!profile || profile.source !== 'subscription') return { text:'--', title:'本地文件无到期时间', empty:true, expired:false };
@@ -259,6 +305,26 @@ const svgEl = (tag, attrs) => {
  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
  for (const key in (attrs || {})) el.setAttribute(key, attrs[key]);
  return el;
+};
+const buildTrafficRing = info => {
+ if (!info || info.percent == null) return null;
+ const percent = Math.max(0, Math.min(100, Number(info.percent) || 0));
+ const size = 26, stroke = 3.5, radius = (size - stroke) / 2, center = size / 2;
+ const circumference = 2 * Math.PI * radius;
+ const color = info.color || trafficRemainingColor(percent);
+ const svg = svgEl('svg', { viewBox:'0 0 ' + size + ' ' + size, width:String(size), height:String(size), 'class':'singbox-traffic-ring', 'aria-hidden':'true', style:'display:block;flex:0 0 auto' });
+ svg.appendChild(svgEl('circle', { cx:center, cy:center, r:radius, fill:'none', stroke:'#e5e7eb', 'stroke-width':stroke }));
+ svg.appendChild(svgEl('circle', {
+  cx:center, cy:center, r:radius, fill:'none', stroke:color, 'stroke-width':stroke,
+  'stroke-dasharray':circumference.toFixed(2),
+  'stroke-dashoffset':(circumference * (1 - percent / 100)).toFixed(2),
+  'stroke-linecap':'round',
+  transform:'rotate(-90 ' + center + ' ' + center + ')'
+ }));
+ const label = svgEl('text', { x:center, y:center + 2.8, 'text-anchor':'middle', 'font-size':'7.5', 'font-weight':'700', fill:color });
+ label.textContent = Math.round(percent) + '%';
+ svg.appendChild(label);
+ return svg;
 };
 const buildLatencySvg = (node, range, anchor, width, height, compact) => {
  const series = Array.isArray(node && node.series) ? node.series : [];
@@ -363,9 +429,9 @@ const buildCurrentDelayEl = node => {
  ]);
 };
 const SCORE_COLUMNS = [
+ { key:'config_name', label:'配置名称', align:'left' },
  { key:'name', label:'节点', align:'left' },
  { key:'type', label:'协议类型', align:'center' },
- { key:'config_name', label:'配置名称', align:'center' },
  { key:'stars', label:'推荐程度', align:'center' },
  { key:'score', label:'综合评分', align:'center' },
  { key:'availability', label:'可用率', align:'center' },
@@ -377,6 +443,7 @@ const SCORE_MOBILE_SORTS = [['stars','推荐程度'],['score','综合评分'],['
 const SCORE_TABLE_CSS = '#singbox-score-table{width:100% !important;min-width:960px;table-layout:fixed;margin:0}'
  + '#singbox-score-table th,#singbox-score-table td{padding:7px 6px !important;vertical-align:middle !important;text-align:center}'
  + '#singbox-score-table th:nth-child(1),#singbox-score-table td:nth-child(1){text-align:left}'
+ + '#singbox-score-table th:nth-child(2),#singbox-score-table td:nth-child(2){text-align:left}'
  + '#singbox-score-table thead th>span.singbox-score-sort-wrap{position:relative;display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;line-height:1}'
  + '#singbox-score-table thead th{cursor:pointer;user-select:none;white-space:nowrap;color:#374151}'
  + '#singbox-score-table thead th:hover{color:#2563eb}'
@@ -390,7 +457,6 @@ const SCORE_TABLE_CSS = '#singbox-score-table{width:100% !important;min-width:96
  + '.singbox-score-name-line{display:flex;align-items:center;gap:4px;flex-wrap:nowrap;min-width:0}'
  + '.singbox-score-node-meta{display:flex;align-items:center;gap:6px;min-width:0;margin-top:1px;font-size:11px;line-height:1.5;color:#6b7280;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:nowrap}'
  + '.singbox-score-server{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
- + '.singbox-score-badge{display:inline-block;font-size:11px;padding:0 5px;border-radius:9px;border:1px solid #d1d5db;color:#6b7280;white-space:nowrap}'
  + '.singbox-score-missing-badge{display:inline-block;flex:0 0 auto;font-size:11px;line-height:18px;padding:0 6px;border-radius:9px;background:#fef3c7;color:#92400e;white-space:nowrap}'
  + '.singbox-score-cur{display:inline-flex;align-items:center;justify-content:center;gap:4px;line-height:1;vertical-align:middle;min-width:0}'
  + '.singbox-score-delay{font-weight:600;line-height:1;font-variant-numeric:tabular-nums}'
@@ -448,7 +514,6 @@ const SCORE_TABLE_CSS = '#singbox-score-table{width:100% !important;min-width:96
  + '#singbox-score-table td.singbox-score-cell-name{grid-column:1 / span 9;grid-row:1}'
  + '#singbox-score-table td.singbox-score-cell-name .singbox-score-name-line{flex-wrap:nowrap;min-width:0}'
  + '#singbox-score-table td.singbox-score-cell-name .singbox-score-name{display:block;flex:1 1 auto;min-width:0;font-size:12px;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;overflow-wrap:normal}'
- + '#singbox-score-table td.singbox-score-cell-name .singbox-score-badge{flex:0 0 auto;line-height:14px}'
  + '#singbox-score-table td.singbox-score-cell-name .singbox-score-node-meta{max-width:100%;margin-top:4px}'
  + '#singbox-score-table tbody tr.singbox-score-row>td.singbox-score-cell-stars{grid-column:10 / span 3;grid-row:1;display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;text-align:left !important}'
  + '#singbox-score-table tbody tr.singbox-score-row>td.singbox-score-cell-stars::before{height:16.8px;line-height:16.8px;margin-bottom:4px}'
@@ -525,33 +590,33 @@ const TOAST_CSS = '#singbox-toast-wrap{position:fixed;left:0;right:0;top:34vh;tr
  + '.singbox-toast-error .singbox-toast-icon{color:#dc2626}'
  + '.singbox-toast-text{min-width:0;overflow-wrap:anywhere}'
  + '@keyframes singbox-toast-in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:translateY(0)}}';
-const PROFILE_TABLE_CSS = '#singbox-profile-table{width:760px !important;max-width:100% !important;table-layout:fixed}'
- + '#singbox-profile-table col:nth-child(1){width:118px}#singbox-profile-table col:nth-child(2){width:68px}'
- + '#singbox-profile-table col:nth-child(3){width:108px}#singbox-profile-table col:nth-child(4){width:92px}'
- + '#singbox-profile-table col:nth-child(5){width:132px}#singbox-profile-table col:nth-child(6){width:242px}'
+const PROFILE_TABLE_CSS = '#singbox-profile-table{width:1052px !important;min-width:0 !important;max-width:100% !important;table-layout:fixed}'
  + '#singbox-profile-table th,#singbox-profile-table td{vertical-align:middle !important}'
- + '.singbox-profile-name{font-weight:600;overflow-wrap:anywhere;line-height:1.35}'
- + '.singbox-profile-mobile-type{display:none}'
+ + '#singbox-profile-table thead th{line-height:1}'
+ + '.singbox-profile-name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;overflow-wrap:normal;line-height:1.35}'
+ + '.singbox-profile-toolbar-hint{font-size:12px;line-height:1.4;color:#6b7280;min-width:0}'
  + '.singbox-profile-type-badge{display:inline-flex;align-items:center;justify-content:center;height:20px;padding:0 7px;border-radius:10px;border:1px solid #e5e7eb;background:#f3f4f6;color:#4b5563;font-size:11px;line-height:1;white-space:nowrap}'
  + '.singbox-profile-type-badge.is-link{border-color:#bfdbfe;background:#eff6ff;color:#1d4ed8}'
+ + '.singbox-profile-format{display:inline-flex;align-items:center;justify-content:center;height:18px;padding:0 6px;border-radius:9px;background:#eef2ff;border:1px solid #c7d2fe;color:#4338ca;font-size:11px;line-height:1;font-weight:600;white-space:nowrap}'
+ + '.singbox-profile-format.is-empty{background:#f3f4f6;border-color:#e5e7eb;color:#9ca3af}'
+ + '.singbox-profile-size,.singbox-profile-traffic-text{font-size:12px;color:#374151;white-space:nowrap;font-variant-numeric:tabular-nums}'
+ + '.singbox-profile-traffic-text{min-width:0;overflow:hidden;text-overflow:ellipsis}'
+ + '.singbox-profile-size.is-empty,.singbox-profile-traffic-text.is-empty{color:#9ca3af}'
+ + '.singbox-profile-traffic{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-width:0;max-width:100%}'
  + '.singbox-profile-metric{font-size:12px;color:#374151;white-space:nowrap;font-variant-numeric:tabular-nums}'
  + '.singbox-profile-metric.is-empty{color:#9ca3af}'
  + '.singbox-profile-metric.is-expired{color:#dc2626;font-weight:600}'
+ + '.singbox-profile-mobile-expire-label{display:none}'
  + '.singbox-profile-updated{font-size:12px;color:#525f7f;white-space:nowrap;font-variant-numeric:tabular-nums}'
- + '.singbox-profile-actions{display:flex;justify-content:center;gap:4px;flex-wrap:wrap}'
+ + '.singbox-profile-updated.is-empty{color:#9ca3af}'
+ + '.singbox-profile-actions{display:flex;justify-content:center;gap:4px;flex-wrap:nowrap}'
+ + '.singbox-profile-actions .btn{flex:0 0 auto;margin:0 !important;padding-left:8px;padding-right:8px;white-space:nowrap}'
  + '#singbox-profile-table tbody tr.singbox-profile-empty>td{padding:18px 8px !important;color:#6b7280;text-align:center !important}'
- + '@media (max-width:960px) and (min-width:761px){'
- + '#singbox-profile-table{width:100% !important;table-layout:auto}'
- + '#singbox-profile-table col{width:auto !important}'
- + '#singbox-profile-table col:nth-child(1){width:20% !important}#singbox-profile-table col:nth-child(2){width:11% !important}'
- + '#singbox-profile-table col:nth-child(3){width:15% !important}#singbox-profile-table col:nth-child(4){width:13% !important}'
- + '#singbox-profile-table col:nth-child(5){width:17% !important}#singbox-profile-table col:nth-child(6){width:24% !important}'
- + '#singbox-profile-table th,#singbox-profile-table td{padding:8px 3px !important}'
- + '#singbox-profile-table .singbox-profile-actions{gap:2px !important}'
- + '#singbox-profile-table .singbox-profile-actions .btn{margin:2px 1px !important;padding:.3rem .3rem;font-size:.7rem}'
- + '}'
  + '@media (max-width:760px){'
  + '.singbox-profile-panel{height:auto !important;min-height:0 !important;max-height:none !important;padding:12px !important;gap:10px !important;overflow:visible !important}'
+ + '.singbox-profile-panel .singbox-score-toolbar{flex-direction:column !important;align-items:stretch !important;gap:8px !important;padding:10px !important}'
+ + '.singbox-profile-panel .singbox-score-toolbar-left{flex-direction:column;align-items:stretch;gap:8px}'
+ + '.singbox-profile-panel .singbox-profile-toolbar-hint{width:100%;white-space:normal;text-align:center}'
  + '#singbox-profile-table-wrap{flex:0 0 auto !important;min-height:0;overflow:visible !important}'
  + '#singbox-profile-table{display:block !important;width:100% !important;min-width:0 !important;max-width:100% !important;table-layout:auto;border-collapse:separate;border-spacing:0}'
  + '#singbox-profile-table colgroup,#singbox-profile-table thead{display:none}'
@@ -561,12 +626,18 @@ const PROFILE_TABLE_CSS = '#singbox-profile-table{width:760px !important;max-wid
  + '#singbox-profile-table tbody tr.singbox-profile-row>td[data-label]::before{content:attr(data-label);display:block;height:12px;margin-bottom:4px;font-size:10px;font-weight:400;line-height:12px;color:#6b7280;white-space:nowrap}'
  + '#singbox-profile-table td.singbox-profile-cell-name{grid-column:1 / span 8;grid-row:1}'
  + '#singbox-profile-table td.singbox-profile-cell-name .singbox-profile-name{display:block;min-width:0;font-size:12px;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;overflow-wrap:normal}'
- + '#singbox-profile-table td.singbox-profile-cell-name .singbox-profile-mobile-type{display:flex;align-items:center;margin-top:4px;min-width:0}'
- + '#singbox-profile-table td.singbox-profile-cell-name .singbox-profile-mobile-type .singbox-profile-type-badge{flex:0 0 auto;height:18px;padding:0 5px;font-size:11px;line-height:14px}'
- + '#singbox-profile-table td.singbox-profile-cell-type{display:none !important}'
- + '#singbox-profile-table td.singbox-profile-cell-traffic{grid-column:1 / span 4;grid-row:2}'
- + '#singbox-profile-table td.singbox-profile-cell-expire{grid-column:5 / span 4;grid-row:2}'
- + '#singbox-profile-table td.singbox-profile-cell-updated{grid-column:1 / span 8;grid-row:3;font-size:11px !important;line-height:16px !important;white-space:nowrap !important}'
+ + '#singbox-profile-table td.singbox-profile-cell-traffic{grid-column:1 / span 8;grid-row:2;min-height:30px;display:flex !important;align-items:center;justify-content:center}'
+ + '#singbox-profile-table td.singbox-profile-cell-traffic::before{display:none}'
+ + '#singbox-profile-table td.singbox-profile-cell-traffic .singbox-profile-traffic{justify-content:center}'
+ + '#singbox-profile-table td.singbox-profile-cell-expire{grid-column:1 / span 8;grid-row:3;min-height:22px;display:flex !important;align-items:center;justify-content:center;gap:4px}'
+ + '#singbox-profile-table td.singbox-profile-cell-expire::before{display:none}'
+ + '#singbox-profile-table td.singbox-profile-cell-expire .singbox-profile-mobile-expire-label{display:inline;font-size:11px;line-height:16px;color:#6b7280;white-space:nowrap}'
+ + '#singbox-profile-table td.singbox-profile-cell-source{grid-column:1 / span 2;grid-row:4;min-height:32px;text-align:center !important}'
+ + '#singbox-profile-table td.singbox-profile-cell-format{grid-column:3 / span 2;grid-row:4;min-height:32px;text-align:center !important}'
+ + '#singbox-profile-table td.singbox-profile-cell-size{grid-column:5 / span 2;grid-row:4;min-height:32px;text-align:center !important}'
+ + '#singbox-profile-table .singbox-profile-type-badge,#singbox-profile-table .singbox-profile-format{height:18px;padding:0 4px;font-size:10px}'
+ + '#singbox-profile-table .singbox-profile-size{font-size:11px}'
+ + '#singbox-profile-table td.singbox-profile-cell-updated{grid-column:7 / span 6;grid-row:4;min-height:32px;text-align:center !important;font-size:11px !important;line-height:16px !important;white-space:nowrap !important}'
  + '#singbox-profile-table td.singbox-profile-cell-updated .singbox-profile-updated{font-size:11px}'
  + '#singbox-profile-table tbody tr.singbox-profile-row>td.singbox-profile-cell-actions{grid-column:9 / span 4;grid-row:1 / span 3;display:flex;flex-direction:column;justify-content:center;align-items:stretch}'
  + '#singbox-profile-table .singbox-profile-actions{display:grid !important;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px !important;width:100%;margin:0}'
@@ -578,6 +649,9 @@ const PROFILE_TABLE_CSS = '#singbox-profile-table{width:760px !important;max-wid
  + '#singbox-profile-table tbody tr.singbox-profile-row{gap:8px 5px;padding:9px 10px}'
  + '#singbox-profile-table td.singbox-profile-cell-updated{font-size:10px !important}'
  + '#singbox-profile-table td.singbox-profile-cell-updated .singbox-profile-updated{font-size:10px}'
+ + '#singbox-profile-table .singbox-profile-type-badge,#singbox-profile-table .singbox-profile-format{font-size:9px;padding:0 2px}'
+ + '#singbox-profile-table .singbox-profile-size{font-size:9px}'
+ + '#singbox-profile-table tbody tr.singbox-profile-row>td[data-label]::before{font-size:9px}'
  + '#singbox-profile-table .singbox-profile-actions{gap:5px !important}'
  + '#singbox-profile-table .singbox-profile-actions .btn{padding:.26rem .1rem;font-size:11px}'
  + '}';
@@ -595,6 +669,7 @@ const RESPONSIVE_CSS = PROFILE_TABLE_CSS
 return view.extend({
  load: () => Promise.all([methods.status(), methods.profiles(), uci.load('singbox').catch(() => [])]),
  render: function(data) {
+  ensureStyle('singbox-list-style', LIST_TABLE_CSS);
   ensureStyle('singbox-responsive-style', RESPONSIVE_CSS);
   ensureStyle('singbox-tab-narrow-style', TAB_NARROW_CSS);
   ensureStyle('singbox-select-style', SELECT_CSS);
@@ -622,11 +697,13 @@ return view.extend({
   this.delay = E('input', { 'class':'cbi-input-text', type:'number', min:0, max:300, style:'width:140px;min-width:0;max-width:100%;margin:0', input: () => this.updateDraftIndicator() }); this.delay.value = '10';
   this.last = E('p', { 'class':'singbox-cron-result', style:'margin:0;padding:0;font-size:13px;line-height:1.5;color:#525f7f' });
   this.profileRows = E('tbody', { style:'display:table-row-group' });
-  const profileTable = E('table', { id:'singbox-profile-table', 'class':'table', style:'display:table;max-width:none;text-align:center;margin:0' }, [
-   E('colgroup', {}, [E('col'), E('col'), E('col'), E('col'), E('col'), E('col')]),
-   E('thead', {}, E('tr', {}, ['名称','类型','剩余流量','到期时间','最近更新','操作'].map(x => E('th', { style:'text-align:center' }, x)))), this.profileRows
-  ]);
-  const table = E('div', { id:'singbox-profile-table-wrap', style:'flex:1 1 auto;min-height:0;overflow:auto' }, profileTable);
+  this.profileStatusLine = E('div', { 'class':'singbox-score-status-line singbox-profile-status-line', style:'font-size:13px;color:#525f7f;line-height:1.5;flex:0 0 auto;min-height:20px' });
+  const profileHeadRow = E('tr', {}, [['名称','left'],['来源类型','center'],['文件类型','center'],['文件大小','center'],['流量','center'],['到期时间','center'],['最近更新','center'],['操作','center']].map(([label,align]) => E('th', { style:'text-align:' + align }, label)));
+  const profileList = buildListTable('singbox-profile-table', ['240px','72px','64px','72px','140px','136px','136px','192px'], profileHeadRow, this.profileRows, {
+   tableStyle:'display:table;margin:0',
+   wrapStyle:'flex:1 1 auto;min-height:0'
+  });
+  const table = profileList.wrap;
   this.logText = E('pre', { style:'box-sizing:border-box;width:100%;flex:1 1 auto;min-width:0;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;white-space:pre;background:#fff;color:#111827;border:1px solid #cbd5e1;border-radius:8px;padding:12px;margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.5' });
   this.clientLevel = createSelect(LEVELS, { name:'client-level', style:'min-width:84px', onChange:() => this.renderLogs() });
   this.coreLevel = createSelect(LEVELS, { name:'core-level', style:'min-width:84px', onChange:() => this.renderLogs() });
@@ -646,8 +723,14 @@ return view.extend({
   const logActionGroup = E('div', { id:'singbox-log-actions', style:'display:flex;align-items:center;gap:4px;flex-wrap:nowrap;flex:0 0 auto' }, [scrollTop, scrollBottom, clearLog]);
   const logToolbar = E('div', { style:'display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:0 0 auto' }, [logLevelGroup, logActionGroup]);
   const addProfile = btn('新增配置', () => this.profileModal(), 'cbi-button-save');
-  addProfile.style.cssText = 'margin:0;box-sizing:border-box;padding-left:0;padding-right:0';
+  addProfile.style.cssText = 'margin:0;box-sizing:border-box;padding-left:0;padding-right:0;height:38px;min-height:38px;line-height:1';
   addProfile.style.setProperty('width', '100px', 'important');
+  const profileToolbar = E('div', { id:'singbox-profile-toolbar', 'class':'singbox-score-toolbar', style:'display:flex;align-items:center;gap:10px 12px;flex-wrap:wrap;flex:0 0 auto;width:100%;min-height:56px;box-sizing:border-box;padding:8px 10px;border:1px solid #e5e7eb;border-radius:10px;background:#f8fafc' }, [
+   E('div', { 'class':'singbox-score-toolbar-left', style:'display:flex;align-items:center;gap:10px;flex-wrap:wrap;flex:1 1 auto;min-width:0' }, [
+    addProfile,
+    E('span', { 'class':'singbox-profile-toolbar-hint' }, '订阅更新时同步刷新流量、到期时间与文件信息')
+   ])
+  ]);
   const cronRow = E('div', { 'class':'cbi-value', style:FORM_GRID_STYLE }, [
    E('label', { 'class':'cbi-value-title singbox-cron-label', style:FORM_LABEL_STYLE }, 'Cron 表达式'),
    this.times,
@@ -667,11 +750,10 @@ return view.extend({
    this.scoreHeadCells[col.key] = { th, arrow };
    return th;
   }));
-  this.scoreTable = E('table', { id:'singbox-score-table', 'class':'table' }, [
-   E('colgroup', {}, [E('col', { style:'width:20%' }), E('col', { style:'width:8%' }), E('col', { style:'width:10%' }), E('col', { style:'width:9%' }), E('col', { style:'width:8%' }), E('col', { style:'width:8%' }), E('col', { style:'width:12%' }), E('col', { style:'width:9%' }), E('col', { style:'width:16%' })]),
-   E('thead', {}, scoreHeadRow),
-   this.scoreTbody
-  ]);
+  const scoreList = buildListTable('singbox-score-table', ['12%','18%','8%','9%','8%','8%','12%','9%','16%'], scoreHeadRow, this.scoreTbody, {
+   wrapStyle:'flex:1 1 auto;min-height:0'
+  });
+  this.scoreTable = scoreList.table;
   this.scoreMobileSortBtns = {};
   const scoreMobileSortBar = E('div', { id:'singbox-score-mobile-sort', 'class':'singbox-score-mobile-sort' }, SCORE_MOBILE_SORTS.map(([key,label]) => {
    const arrow = E('span', { 'class':'singbox-score-mobile-sort-arrow' }, '');
@@ -680,7 +762,7 @@ return view.extend({
    this.scoreMobileSortBtns[key] = { btn:b, arrow };
    return b;
   }));
-  this.scoreTableWrap = E('div', { id:'singbox-score-table-wrap', style:'width:100%;flex:1 1 auto;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;box-sizing:border-box' }, this.scoreTable);
+  this.scoreTableWrap = scoreList.wrap;
   this.scoreRunBtn = btn('立即测速', () => this.scoreRun()); this.scoreRunBtn.style.cssText = 'margin:0;background:#2563eb;color:#fff;border-color:#2563eb';
   this.scoreSyncBtn = btn('同步节点', () => this.scoreSync()); this.scoreSyncBtn.style.cssText = 'margin:0';
   const scoreClean = this.buildScoreCleanButton();
@@ -729,7 +811,7 @@ return view.extend({
    start: E('div', { 'class':'cbi-section singbox-tab-panel', style:TAB_PANEL_STYLE }, [
     row('启动配置', this.profileSelect), row('启用定时更新', this.auto), cronRow
    ]),
-   profiles: E('div', { 'class':'cbi-section singbox-tab-panel singbox-profile-panel', style:TAB_PANEL_STYLE }, [E('div', { style:'display:flex;align-items:center;flex:0 0 auto' }, [addProfile]), table]),
+   profiles: E('div', { 'class':'cbi-section singbox-tab-panel singbox-profile-panel', style:SCORE_PANEL_STYLE }, [profileToolbar, this.profileStatusLine, table]),
    score: E('div', { 'class':'cbi-section singbox-tab-panel singbox-score-panel', style:SCORE_PANEL_STYLE }, [scoreToolbar, this.scoreStatusLine, scoreMobileSortBar, this.scoreTableWrap]),
    boot: E('div', { 'class':'cbi-section singbox-tab-panel', style:TAB_PANEL_STYLE }, [row('开机自启', this.boot), row('启动延迟（秒）', this.delay)]),
    logs: E('div', { 'class':'cbi-section singbox-tab-panel', style:TAB_PANEL_STYLE }, [logTabs, logToolbar, this.logText])
@@ -873,8 +955,26 @@ return view.extend({
    this.showToast(e.message || '清空日志失败', 'error');
   }
  },
+ renderProfileStatus: function() {
+  if (!this.profileStatusLine) return;
+  const list = this.profiles || [];
+  const links = list.filter(p => p.source === 'subscription').length;
+  const currentId = String((this.state && this.state.selected) || '');
+  const current = list.find(p => p.id === currentId);
+  const parts = [
+   '配置：' + list.length + '（链接 ' + links + '，本地 ' + (list.length - links) + '）',
+   '当前配置：' + (current ? current.name : '无')
+  ];
+  const line = [];
+  parts.forEach((text, idx) => {
+   if (idx) line.push(E('span', { 'class':'singbox-score-status-sep' }, ' ｜ '));
+   line.push(E('span', { 'class':'singbox-score-status-item' }, text));
+  });
+  this.profileStatusLine.replaceChildren(...line);
+ },
  refresh: function(state, list, polling) {
   if (!state || !state.ok) return; this.state = state; this.profiles = list.profiles || [];
+  this.renderProfileStatus();
   const name = id => { const p = this.profiles.find(x => x.id === id); return p ? p.name : id ? '未知配置' : '无'; };
   const states = { missing_core:'未安装核心', unconfigured:'未配置', stopped:'未运行', delayed:'启动延迟中', running:'运行中' };
   this.stateLine.replaceChildren(...[
@@ -904,18 +1004,28 @@ return view.extend({
    actions.children[2].disabled = !isSub; actions.children[3].disabled = p.id === state.selected || p.id === state.actual;
    const typeBadge = isSub ? '链接' : '本地文件';
    const typeClass = 'singbox-profile-type-badge' + (isSub ? ' is-link' : '');
+   const formatText = profileFormatText(p);
+   const sizeText = profileSizeText(p);
+   const trafficRing = buildTrafficRing(traffic);
    return E('tr', { 'class':'singbox-profile-row' }, [
-    E('td', { 'class':'singbox-profile-cell-name', style:'text-align:center' }, [
-     E('span', { 'class':'singbox-profile-name', title:p.name }, p.name),
-     E('span', { 'class':'singbox-profile-mobile-type' }, E('span', { 'class':typeClass }, typeBadge))
+    E('td', { 'class':'singbox-profile-cell-name', style:'text-align:left' }, [
+     E('span', { 'class':'singbox-profile-name', title:p.name }, p.name)
     ]),
-    E('td', { 'class':'singbox-profile-cell-type', 'data-label':'类型', style:'text-align:center' }, E('span', { 'class':typeClass }, typeBadge)),
-    E('td', { 'class':'singbox-profile-cell-traffic', 'data-label':'剩余流量', style:'text-align:center' }, E('span', { 'class':'singbox-profile-metric' + (traffic.empty ? ' is-empty' : ''), title:traffic.title }, traffic.text)),
-    E('td', { 'class':'singbox-profile-cell-expire', 'data-label':'到期时间', style:'text-align:center' }, E('span', { 'class':'singbox-profile-metric' + (expire.empty ? ' is-empty' : '') + (expire.expired ? ' is-expired' : ''), title:expire.title }, expire.text)),
-    E('td', { 'class':'singbox-profile-cell-updated', 'data-label':'最近更新', style:'text-align:center' }, E('span', { 'class':'singbox-profile-updated' }, p.updated || '--')),
+    E('td', { 'class':'singbox-profile-cell-source', 'data-label':'来源类型', style:'text-align:center' }, E('span', { 'class':typeClass }, typeBadge)),
+    E('td', { 'class':'singbox-profile-cell-format', 'data-label':'文件类型', style:'text-align:center' }, E('span', { 'class':'singbox-profile-format' + (formatText === '--' ? ' is-empty' : '') }, formatText)),
+    E('td', { 'class':'singbox-profile-cell-size', 'data-label':'文件大小', style:'text-align:center' }, E('span', { 'class':'singbox-profile-size' + (sizeText === '--' ? ' is-empty' : '') }, sizeText)),
+    E('td', { 'class':'singbox-profile-cell-traffic', 'data-label':'流量', style:'text-align:center' }, E('span', { 'class':'singbox-profile-traffic', title:traffic.title }, [
+     trafficRing,
+     E('span', { 'class':'singbox-profile-traffic-text' + (traffic.empty || traffic.muted ? ' is-empty' : '') }, traffic.text)
+    ].filter(Boolean))),
+    E('td', { 'class':'singbox-profile-cell-expire', 'data-label':'到期时间', style:'text-align:center' }, [
+     E('span', { 'class':'singbox-profile-mobile-expire-label' }, '到期'),
+     E('span', { 'class':'singbox-profile-metric' + (expire.empty ? ' is-empty' : '') + (expire.expired ? ' is-expired' : ''), title:expire.title }, expire.text)
+    ]),
+    E('td', { 'class':'singbox-profile-cell-updated', 'data-label':'最近更新', style:'text-align:center' }, E('span', { 'class':'singbox-profile-updated' + (p.updated ? '' : ' is-empty') }, p.updated || '--')),
     E('td', { 'class':'singbox-profile-cell-actions', style:'text-align:center' }, actions)
    ]);
-  }) : [E('tr', { 'class':'singbox-profile-empty' }, E('td', { colspan:6, style:'text-align:center' }, '暂无配置'))]));
+  }) : [E('tr', { 'class':'singbox-profile-empty' }, E('td', { colspan:8, style:'text-align:center' }, '暂无配置'))]));
   const lastValue = String(state.last || '');
   const lastMatch = lastValue.match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?: \| (.*))?$/);
   if (lastMatch) {
@@ -1118,7 +1228,7 @@ return view.extend({
   const name = E('input', { 'class':'cbi-input-text', type:'text', maxlength:120, value:detail ? detail.name : '', style:inputStyle });
   const url = E('input', { 'class':'cbi-input-text', type:'text', maxlength:2048, value:detail ? detail.url : '', placeholder:'http:// 或 https://', style:inputStyle });
   const nameField = modalField('名称（必填）', name);
-  const urlField = modalField('订阅 URL', url);
+  const urlField = modalField('链接', url);
   if (detail) {
    const save = btn('保存', async () => {
     const title = name.value.trim(), link = url.value.trim();
@@ -1166,7 +1276,7 @@ return view.extend({
    }
    finally { this.setBusy(false); }
   }, 'cbi-button-add');
-  ui.showModal('新增配置', [frame([modalField('类型', source), nameField, urlField, fileField, footer([close, add])])]);
+  ui.showModal('新增配置', [frame([modalField('来源类型', source), nameField, urlField, fileField, footer([close, add])])]);
  },
  readDraft: function() {
   const saved = this.saved || {};
@@ -1399,7 +1509,12 @@ return view.extend({
    parts.push(part('节点评分：已关闭', 'color:#6b7280;font-weight:600'));
    if (Number(st.total_nodes) > 0) parts.push(part('节点：' + (st.total_nodes || 0) + '（内核中 ' + (st.present_nodes || 0) + '，失效 ' + (st.missing_nodes || 0) + '）'));
   } else {
-   if (st.running) parts.push(part('测速中', slotStyle + ';color:#2563eb;font-weight:600'));
+   if (st.running) {
+    const done = Math.max(0, Number(st.done) || 0);
+    const total = Math.max(0, Number(st.total) || 0);
+    const progress = total > 0 ? ' (' + Math.min(done, total) + '/' + total + ')' : '';
+    parts.push(part('测速中' + progress, slotStyle + ';color:#2563eb;font-weight:600'));
+   }
    else if (st.error) {
     const errorPart = E('span', { 'class':'singbox-score-status-item', style:slotStyle + ';color:#dc2626', title:st.error }, '上次错误：' + st.error);
     parts.push(errorPart);
@@ -1439,12 +1554,8 @@ return view.extend({
   if (this.scoreActive && this.scoreActive.size) return true;
   return Boolean(this.scoreStatus && this.scoreStatus.running);
  },
- scoreLiveKey: function(configId, server) {
-  const cfg = String(configId || '');
-  return cfg ? (cfg + '\u0000' + String(server || '')) : String(server || '');
- },
- isScoreTesting: function(server) {
-  const key = String(server || '');
+ isScoreTesting: function(nodeKey) {
+  const key = String(nodeKey || '');
   if (!key) return false;
   if (this.scorePending && Object.prototype.hasOwnProperty.call(this.scorePending, key)) return true;
   return Boolean(this.scoreActive && this.scoreActive.has(key));
@@ -1454,17 +1565,15 @@ return view.extend({
   if (!this.scoreLive) this.scoreLive = {};
   for (const item of (Array.isArray(list) ? list : [])) {
    if (!Array.isArray(item) || item.length < 6) continue;
-   const server = String(item[0] || '');
-   const configId = item.length > 6 ? String(item[6] || '') : '';
+   const key = String(item[0] || '');
    const ts = Number(item[5]) || 0;
-   if (!server || !ts) continue;
+   if (!key || !ts) continue;
    const ok = Number(item[1]) || 0;
    const med = Number(item[2]);
    const entry = {
     ok, current:(ok > 0 && isFinite(med) && med >= 0) ? med : null,
-    ff:Number(item[3]) || 0, to:Number(item[4]) || 0, ts, config_id:configId
+    ff:Number(item[3]) || 0, to:Number(item[4]) || 0, ts
    };
-   const key = this.scoreLiveKey(configId, server);
    const old = this.scoreLive[key];
    if (!old || ts > Number(old.ts || 0)) { this.scoreLive[key] = entry; changed = true; }
   }
@@ -1473,14 +1582,14 @@ return view.extend({
  mergeScoreNode: function(node) {
   let merged = node;
   if (!node.present) return merged;
-  const liveKey = this.scoreLiveKey(node.config_id, node.server);
-  const live = this.scoreLive && (this.scoreLive[liveKey] || this.scoreLive[String(node.server || '')]);
+  const nodeKey = String(node.key == null ? '' : node.key);
+  const live = this.scoreLive && this.scoreLive[nodeKey];
   if (live && Number(live.ts) > Number(node.current_ts || 0)) {
    merged = Object.assign({}, merged, {
     current:live.current, current_ok:live.ok, current_ff:live.ff, current_to:live.to, current_ts:live.ts
    });
   }
-  if (this.isScoreTesting(node.server)) merged = Object.assign({}, merged, { testing:true });
+  if (this.isScoreTesting(nodeKey)) merged = Object.assign({}, merged, { testing:true });
   return merged;
  },
  scheduleScorePoll: function(delay) {
@@ -1503,19 +1612,18 @@ return view.extend({
    this.scoreActive = nextActive;
    if (!this.scorePending) this.scorePending = {};
    let pendingChanged = false, pendingResolved = false;
-   for (const server of Object.keys(this.scorePending)) {
-    const pending = this.scorePending[server] || {};
-    const liveKey = this.scoreLiveKey(pending.config_id, server);
-    const live = this.scoreLive[liveKey] || this.scoreLive[server];
+   for (const nodeKey of Object.keys(this.scorePending)) {
+    const pending = this.scorePending[nodeKey] || {};
+    const live = this.scoreLive && this.scoreLive[nodeKey];
     if (live && Number(live.ts) > Number(pending.prevTs || 0)) {
-     delete this.scorePending[server]; pendingChanged = true; pendingResolved = true; continue;
+     delete this.scorePending[nodeKey]; pendingChanged = true; pendingResolved = true; continue;
     }
-    if (!nextActive.has(server) && nowMs - Number(pending.at || 0) > 1200) {
+    if (!nextActive.has(nodeKey) && nowMs - Number(pending.at || 0) > 1200) {
      if (!pending.reloaded || nowMs - Number(pending.reloadedAt || 0) > 1500) {
       pending.reloaded = true; pending.reloadedAt = nowMs; pendingResolved = true;
      }
     }
-    if (nowMs - Number(pending.at || 0) > 15000) { delete this.scorePending[server]; pendingChanged = true; }
+    if (nowMs - Number(pending.at || 0) > 15000) { delete this.scorePending[nodeKey]; pendingChanged = true; }
    }
    if (st.running) this.scoreRunPendingAt = 0;
    else if (this.scoreRunPendingAt && nowMs - this.scoreRunPendingAt > 5000) this.scoreRunPendingAt = 0;
@@ -1560,10 +1668,10 @@ return view.extend({
    this.scoreDataLoadedAt = Date.now();
    if (this.scorePending) {
     const nodes = Array.isArray(d.nodes) ? d.nodes : [];
-    for (const server of Object.keys(this.scorePending)) {
-     const pending = this.scorePending[server] || {};
-     const node = nodes.find(item => item.server === server && (!pending.config_id || String(item.config_id || '') === String(pending.config_id)));
-     if (node && Number(node.current_ts || 0) > Number(pending.prevTs || 0)) delete this.scorePending[server];
+    for (const nodeKey of Object.keys(this.scorePending)) {
+     const pending = this.scorePending[nodeKey] || {};
+     const node = nodes.find(item => String(item.key == null ? '' : item.key) === nodeKey);
+     if (node && Number(node.current_ts || 0) > Number(pending.prevTs || 0)) delete this.scorePending[nodeKey];
     }
    }
    this.renderScoreTable();
@@ -1621,7 +1729,7 @@ return view.extend({
    const missing = !node.present;
    const st = this.scoreStatus || {};
    const canTrigger = Boolean(node.present && Number(st.enabled) === 1 && st.available);
-   const serverText = node.server + (node.port && String(node.port) !== '0' ? ':' + node.port : '');
+   const serverText = node.server ? (node.server + (node.port && String(node.port) !== '0' ? ':' + node.port : '')) : '';
    const nodeKey = String(node.key == null ? '' : node.key);
    const bestIndex = bestKeys.indexOf(nodeKey);
    const isBest = bestReady && (bestIndex >= 0 || Number(node.best) === 1);
@@ -1633,13 +1741,12 @@ return view.extend({
    const nameCell = E('td', { 'class':'singbox-score-cell-name' }, [
     E('div', { 'class':'singbox-score-name-line' }, [
      E('span', { 'class':'singbox-score-name', title:node.name, style:'font-weight:600;' + (missing ? 'color:#6b7280' : '') }, node.name),
-     bestBadge,
-     E('span', { 'class':'singbox-score-badge' }, '×' + (node.aliases || 1))
+     bestBadge
     ].filter(Boolean)),
-    E('div', { 'class':'singbox-score-node-meta', title:serverText }, [
-     E('span', { 'class':'singbox-score-server' }, serverText),
+    (serverText || missing) ? E('div', { 'class':'singbox-score-node-meta', title:serverText }, [
+     serverText ? E('span', { 'class':'singbox-score-server' }, serverText) : null,
      missing ? E('span', { 'class':'singbox-score-missing-badge' }, '节点已失效') : null
-    ].filter(Boolean))
+    ].filter(Boolean)) : null
    ].filter(Boolean));
    const typeCell = E('td', { 'class':'singbox-score-cell-type', 'data-label':'协议', style:'font-size:12px;color:#525f7f;overflow-wrap:anywhere;' + (missing ? 'color:#6b7280' : '') }, node.type || '—');
    const starsCell = E('td', { 'class':'singbox-score-cell-stars', 'data-label':'推荐程度' }, node.score == null ? '—' : E('span', { 'class':'singbox-score-stars' }, starText(node.stars)));
@@ -1658,7 +1765,7 @@ return view.extend({
    }, buildCurrentDelayEl(node));
    const avgCell = E('td', { 'class':'singbox-score-cell-avg', 'data-label':'周期平均', title:(node.rounds || 0) + ' 轮样本' }, node.avg == null ? '—' : Math.round(node.avg) + 'ms');
    const timeCell = E('td', { 'class':'singbox-score-cell-time', 'data-label':'测速时间', style:'font-size:12px;color:#525f7f;white-space:nowrap;font-variant-numeric:tabular-nums' }, node.current_ts ? fmtEpoch(node.current_ts) : '—');
-   this.scoreTbody.appendChild(E('tr', { 'class':'singbox-score-row' + (missing ? ' singbox-score-missing' : ''), click: () => this.openScoreNode(node) }, [nameCell, typeCell, configCell, starsCell, scoreCell, availCell, curCell, avgCell, timeCell]));
+   this.scoreTbody.appendChild(E('tr', { 'class':'singbox-score-row' + (missing ? ' singbox-score-missing' : ''), click: () => this.openScoreNode(node) }, [configCell, nameCell, typeCell, starsCell, scoreCell, availCell, curCell, avgCell, timeCell]));
   }
  },
  applyScoreFilter: function() {
@@ -1739,8 +1846,7 @@ return view.extend({
    ['最新测速延迟', buildCurrentDelayEl(node)],
    ['周期平均', node.avg == null ? '—' : Math.round(node.avg) + 'ms（' + (node.rounds || 0) + ' 轮样本）'],
    ['配置名称', node.config_name || '—'],
-   ['服务器', node.server + (node.port && String(node.port) !== '0' ? ':' + node.port : '')],
-   ['别名数量', '×' + (node.aliases || 1)],
+   ['服务器', node.server ? (node.server + (node.port && String(node.port) !== '0' ? ':' + node.port : '')) : '—'],
    ['测速时间', node.current_ts ? fmtEpoch(node.current_ts) : '—']
   ];
   const grid = E('div', { 'class':'singbox-score-detail-grid' }, items.map(([label, value]) => E('div', {}, [
@@ -1883,19 +1989,19 @@ return view.extend({
   if (!node || !node.present || node.testing) return;
   const st = this.scoreStatus || {};
   if (Number(st.enabled) !== 1 || !st.available) return;
-  const server = String(node.server || '');
-  if (!server || this.isScoreTesting(server)) return;
+  const nodeKey = String(node.key == null ? '' : node.key);
+  if (!nodeKey || this.isScoreTesting(nodeKey)) return;
   if (!this.scorePending) this.scorePending = {};
   if (!this.scoreTestInFlight) this.scoreTestInFlight = {};
-  if (this.scoreTestInFlight[server]) return;
-  this.scorePending[server] = { prevTs:Number(node.current_ts) || 0, at:Date.now(), config_id:String(node.config_id || '') };
-  this.scoreTestInFlight[server] = true;
+  if (this.scoreTestInFlight[nodeKey]) return;
+  this.scorePending[nodeKey] = { prevTs:Number(node.current_ts) || 0, at:Date.now() };
+  this.scoreTestInFlight[nodeKey] = true;
   this.scoreFastUntil = Date.now() + 15000;
   this.renderScoreTable();
   try {
-   const r = await methods.score_test_node(server);
+   const r = await methods.score_test_node(nodeKey);
    if (!r || !r.ok) {
-    delete this.scorePending[server];
+    delete this.scorePending[nodeKey];
     this.renderScoreTable();
     this.showToast(r && r.error || '单节点测速失败', 'error');
     return;
@@ -1903,10 +2009,10 @@ return view.extend({
    if (r.started) this.showToast('已开始测速', 'success');
    this.scheduleScorePoll(200);
   } catch (e) {
-   delete this.scorePending[server];
+   delete this.scorePending[nodeKey];
    this.renderScoreTable();
    this.showToast(e && e.message || String(e), 'error');
-  } finally { delete this.scoreTestInFlight[server]; }
+  } finally { delete this.scoreTestInFlight[nodeKey]; }
  },
  scoreSync: async function() {
   if (this.scoreActionBusy) return;

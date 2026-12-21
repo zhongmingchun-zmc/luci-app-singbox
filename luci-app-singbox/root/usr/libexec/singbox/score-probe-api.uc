@@ -258,7 +258,14 @@ function trigger_one(apiURL, secret, tag, bodyFile, auth) {
 }
 
 function parse_outbound_list(s) {
-	let out = {};
+	let out = [];
+	let nonNode = {
+		selector: true,
+		urltest: true,
+		direct: true,
+		block: true,
+		dns: true
+	};
 	let pos = 0;
 	while (pos < length(s)) {
 		let kv = uvarint(s, pos);
@@ -273,8 +280,8 @@ function parse_outbound_list(s) {
 			p = lv[1];
 			if (field == 1) {
 				let item = parse_item(substr(s, p, len));
-				if (item.tag && substr(item.tag, 0, 10) != '__sb_probe')
-					out[item.tag] = { type: item.type };
+				if (item.tag && substr(item.tag, 0, 10) != '__sb_probe' && !nonNode[item.type])
+					out[length(out)] = { tag: item.tag, type: item.type };
 			}
 			p += len;
 		} else if (wire == 0) {
@@ -326,7 +333,7 @@ if (ARGV[0] == 'outbounds') {
 	unlink(bodyfile);
 	if (frame == null)
 		exit(3);
-	print(sprintf('%J', { proxies: parse_outbound_list(frame) }), '\n');
+	print(sprintf('%J', { outbounds: parse_outbound_list(frame) }), '\n');
 	exit(0);
 }
 

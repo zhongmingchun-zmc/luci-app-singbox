@@ -14,6 +14,7 @@ ctl="$repo/luci-app-singbox/root/usr/libexec/singbox/control.sh"
 printf '{ "outbounds": [] }\n' > "$root/download.json"
 "$ctl" download home Home https://example.invalid/config.json 0 | grep -q '"ok":true'
 cmp "$root/download.json" "$root/data/configs/home.json"
+"$ctl" list | python3 -c 'import json,os,sys; p=next(x for x in json.load(sys.stdin)["profiles"] if x["id"]=="home"); root=os.environ["MOCK_ROOT"]; assert p["format"]=="JSON" and p["size"]==os.path.getsize(root+"/data/configs/home.json"), p'
 "$ctl" download '' 'HTTP 配置' http://example.invalid/config.json 0 | grep -q '"ok":true'
 generated=$("$ctl" list | python3 -c 'import json,sys; print(next(p["id"] for p in json.load(sys.stdin)["profiles"] if p["name"] == "HTTP 配置"))')
 case "$generated" in p[0-9]*) :;; *) echo 'timestamp ID not generated' >&2; exit 1;; esac

@@ -96,19 +96,19 @@ vm.runInNewContext('(function(){\n' + source + '\n})()', context);
 const now = Math.floor(Date.now() / 1000);
 const base = now - now % 86400;
 const normal = {
-  key: 'uuid-a', uuid: 'uuid-a', server: '10.0.0.1', port: '443', name: 'Node-A', type: 'vless', config_name: '测试配置', aliases: 2, present: 1,
+  key: 'uuid-a', uuid: 'uuid-a', server: '10.0.0.1', port: '443', name: 'Node-A', type: 'vless', config_name: '测试配置', present: 1,
   current: 150, current_ok: 3, current_ff: 0, current_to: 0, current_ts: now,
   availability: 100, avg: 150, rounds: 4, probes: 12, ok_probes: 12, score: 98, stars: 5,
   series: [[base + 900, 140, 100], [base + 1800, 150, 100], [base + 2700, null, 0], [base + 3600, 160, 100]]
 };
 const missing = {
-  key: 'uuid-b', uuid: 'uuid-b', server: '10.0.0.2', port: '443', name: 'Node-B', type: 'trojan', config_name: '测试配置', aliases: 1, present: 0,
+  key: 'uuid-b', uuid: 'uuid-b', server: '10.0.0.2', port: '443', name: 'Node-B', type: 'trojan', config_name: '测试配置', present: 0,
   current: 300, current_ok: 1, current_ff: 1, current_to: 1, current_ts: now - 600,
   availability: 66.7, avg: 300, rounds: 1, probes: 3, ok_probes: 2, score: 73, stars: 3,
   series: [[base + 900, 300, 67]]
 };
 const failed = {
-  key: 'uuid-c', uuid: 'uuid-c', server: '10.0.0.3', port: '443', name: 'Node-F', type: 'vless', config_name: '测试配置', aliases: 1, present: 1,
+  key: 'uuid-c', uuid: 'uuid-c', server: '10.0.0.3', port: '443', name: 'Node-F', type: 'vless', config_name: '测试配置', present: 1,
   current: null, current_ok: 0, current_ff: 1, current_to: 2, current_ts: now,
   availability: 0, avg: null, rounds: 1, probes: 3, ok_probes: 0, score: 0, stars: 0,
   series: [[base + 900, null, 0]]
@@ -168,13 +168,17 @@ if (!textOf(rowA).includes('★★★★★') || !textOf(rowA).includes('98')) t
 if (!textOf(rowA).includes('150ms') || !textOf(rowA).includes('100.0%')) throw new Error('latency/availability missing: ' + textOf(rowA));
 if (!textOf(rowA).includes('vless') || !textOf(rowB).includes('trojan')) throw new Error('protocol type cell missing');
 if (!textOf(rowA).includes('测试配置')) throw new Error('config name missing: ' + textOf(rowA));
+if (!String(rowA.children[0].attrs.class || '').includes('singbox-score-cell-config') || !textOf(rowA.children[0]).includes('测试配置')) throw new Error('config name should be the first score column');
+if (!String(rowA.children[1].attrs.class || '').includes('singbox-score-cell-name') || !textOf(rowA.children[1]).includes('Node-A')) throw new Error('node name should be the second score column');
+if (source.includes('别名数量') || source.includes('aliases') || source.includes('.singbox-score-badge{')) throw new Error('alias feature should be removed');
+if ([...walk(rowA)].some(node => String((node.attrs || {}).class || '').includes('singbox-score-badge'))) throw new Error('alias badge should not render');
 const scoreColorOf = row => {
   const cell = [...walk(row)].find(node => String((node.attrs || {}).class || '').includes('singbox-score-cell-score'));
   return cell ? cell.style.color : '';
 };
 if (scoreColorOf(rowA) !== '#16a34a' || scoreColorOf(rowB) !== '#2563eb' || scoreColorOf(rowC) !== '#dc2626') throw new Error('score colors wrong: ' + [scoreColorOf(rowA), scoreColorOf(rowB), scoreColorOf(rowC)].join(','));
 const mobileLabels = rowA.children.map(cell => cell.attrs['data-label'] || '');
-if (mobileLabels.join(',') !== ',协议,配置,推荐程度,综合评分,可用率,最新延迟,周期平均,测速时间') throw new Error('mobile card labels missing: ' + mobileLabels.join(','));
+if (mobileLabels.join(',') !== '配置,,协议,推荐程度,综合评分,可用率,最新延迟,周期平均,测速时间') throw new Error('mobile card labels missing: ' + mobileLabels.join(','));
 if (!source.includes('grid-template-columns:repeat(12,minmax(0,1fr))') || !source.includes('grid-template-columns:repeat(5,minmax(0,1fr))')) throw new Error('mobile card/tab grid css missing');
 if (!source.includes('text-overflow:ellipsis;white-space:nowrap;overflow-wrap:normal') || !source.includes('font-size:12px;line-height:1.4')) throw new Error('mobile node name should be compact and ellipsis-truncated');
 if (!source.includes('.singbox-score-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;overflow-wrap:normal;line-height:1.35}') || !source.includes('.singbox-score-name-line{display:flex;align-items:center;gap:4px;flex-wrap:nowrap;min-width:0}')) throw new Error('score name should stay single-line to keep row height stable');
@@ -326,11 +330,11 @@ if (!normalSlot || !String(normalSlot.style.width).includes('17em')) throw new E
 if (instance.scoreStatusLine.children.length !== 5 || instance.scoreStatusLine.children[0].attrs.class !== 'singbox-score-status-item' || instance.scoreStatusLine.children[1].attrs.class !== 'singbox-score-status-sep') throw new Error('status line phrase/separator structure wrong');
 
 instance.renderScoreStatus({
-  ok: true, available: true, running: 1, error: '', last_round: now,
+  ok: true, available: true, running: 1, done: 3, total: 10, error: '', last_round: now,
   enabled: 1, interval_sec: 15, threads: 2, total_nodes: 2, present_nodes: 1, missing_nodes: 1
 });
 const runningText = textOf(instance.scoreStatusLine);
-if (!runningText.startsWith('测速中')) throw new Error('running status should start with 测速中: ' + runningText);
+if (!runningText.startsWith('测速中 (3/10)')) throw new Error('running status should show done/total progress: ' + runningText);
 if (runningText.includes('上次测速') || runningText.includes('测速正在进行中')) throw new Error('running status should replace last time without trailing text: ' + runningText);
 if (!runningText.includes('每 15 秒（2 线程）')) throw new Error('15s interval label wrong: ' + runningText);
 const runningSlot = instance.scoreStatusLine.children[0];
@@ -458,9 +462,9 @@ if (!source.includes('.singbox-score-toolbar-left>.singbox-score-filter-row>.sin
 {
  const savedScoreData = instance.scoreData;
  const bestA = Object.assign({}, normal, { key:'uuid-a', uuid:'uuid-a', name:'Best-A', score:100, stars:5, best:1, best_rank:1 });
- const bestB = Object.assign({}, normal, { key:'uuid-b', uuid:'uuid-b', server:'10.0.0.2', name:'Best-B', score:95, stars:5, current:180, aliases:1, best:1, best_rank:2 });
- const bestC = Object.assign({}, normal, { key:'uuid-c', uuid:'uuid-c', server:'10.0.0.3', name:'Best-C', score:91, stars:5, current:210, aliases:1, best:1, best_rank:3 });
- const otherD = Object.assign({}, normal, { key:'uuid-d', uuid:'uuid-d', server:'10.0.0.4', name:'Other-D', score:80, stars:4, current:300, aliases:1, best:0, best_rank:0 });
+ const bestB = Object.assign({}, normal, { key:'uuid-b', uuid:'uuid-b', server:'10.0.0.2', name:'Best-B', score:95, stars:5, current:180, best:1, best_rank:2 });
+ const bestC = Object.assign({}, normal, { key:'uuid-c', uuid:'uuid-c', server:'10.0.0.3', name:'Best-C', score:91, stars:5, current:210, best:1, best_rank:3 });
+ const otherD = Object.assign({}, normal, { key:'uuid-d', uuid:'uuid-d', server:'10.0.0.4', name:'Other-D', score:80, stars:4, current:300, best:0, best_rank:0 });
  const bestData = { ok:true, generated_at:now, range:86400, bucket:900, last_round:now, best_ready:true, best_count:3, best_min_rounds:3, best_min_probes:9, best_keys:['uuid-a','uuid-b','uuid-c'], nodes:[otherD, bestC, bestA, bestB] };
  instance.scoreBestBtn = mkEl('button');
  instance.scoreBestBtnMobile = mkEl('button');
@@ -609,34 +613,34 @@ async function runAsyncTests() {
   instance.scoreTbody = mkEl('tbody');
   instance.renderScoreTable();
 
-  instance.scoreLive = { '10.0.0.1': { ok: 3, current: 888, ff: 0, to: 0, ts: now + 5 } };
+  instance.scoreLive = { 'uuid-a': { ok: 3, current: 888, ff: 0, to: 0, ts: now + 5 } };
   instance.renderScoreTable();
   if (!textOf(instance.scoreTbody.children[0]).includes('888ms')) throw new Error('live latency override missing');
   instance.scoreLive = {};
-  instance.scoreActive = new Set(['10.0.0.1']);
+  instance.scoreActive = new Set(['uuid-a']);
   instance.renderScoreTable();
   if (![...walk(instance.scoreTbody.children[0])].some(node => String((node.attrs || {}).class || '').includes('singbox-score-spinner'))) throw new Error('active node spinner missing');
   if (textOf(instance.scoreTbody.children[0].children[6]).includes('150ms')) throw new Error('spinner should replace latency');
   instance.scoreActive = new Set();
 
   const testNodeCalls = [];
-  rpcHandlers.score_test_node = async server => { testNodeCalls.push(server); return { ok: true, started: true }; };
+  rpcHandlers.score_test_node = async key => { testNodeCalls.push(key); return { ok: true, started: true }; };
   instance.renderScoreTable();
   const curCell = instance.scoreTbody.children[0].children[6];
   let stopped = false;
   curCell.attrs.click({ stopPropagation: () => { stopped = true; } });
   await new Promise(resolve => setImmediate(resolve));
   if (!stopped) throw new Error('latency click should stop row propagation');
-  if (testNodeCalls.join(',') !== '10.0.0.1') throw new Error('single node test not requested: ' + testNodeCalls.join(','));
-  if (!instance.scorePending['10.0.0.1']) throw new Error('single node pending missing');
+  if (testNodeCalls.join(',') !== 'uuid-a') throw new Error('single node test not requested: ' + testNodeCalls.join(','));
+  if (!instance.scorePending['uuid-a']) throw new Error('single node pending missing');
   if (![...walk(instance.scoreTbody.children[0])].some(node => String((node.attrs || {}).class || '').includes('singbox-score-spinner'))) throw new Error('pending node spinner missing');
   if (instance.lastToast.message !== '已开始测速' || instance.lastToast.type !== 'success') throw new Error('single node test toast wrong');
 
   const updatedNormal = Object.assign({}, normal, { current: 210, current_ts: now + 10, availability: 66.7, avg: 300, rounds: 5, probes: 15, ok_probes: 10, score: 76, stars: 3 });
-  rpcHandlers.score_status = async () => ({ ok: true, available: true, enabled: 1, running: 0, last_round: now, interval_sec: 60, threads: 2, total_nodes: 3, present_nodes: 2, missing_nodes: 1, active: [], live: [['10.0.0.1', 3, 210, 0, 0, now + 10]] });
+  rpcHandlers.score_status = async () => ({ ok: true, available: true, enabled: 1, running: 0, last_round: now, interval_sec: 60, threads: 2, total_nodes: 3, present_nodes: 2, missing_nodes: 1, active: [], live: [['uuid-a', 3, 210, 0, 0, now + 10]] });
   rpcHandlers.score_data = async () => ({ ok: true, generated_at: now + 10, range: 86400, bucket: 900, last_round: now + 10, nodes: [updatedNormal, missing, failed] });
   await instance.pollScore();
-  if (instance.scorePending['10.0.0.1']) throw new Error('pending should resolve after live update');
+  if (instance.scorePending['uuid-a']) throw new Error('pending should resolve after live update');
   if (!textOf(instance.scoreTbody.children[0]).includes('210ms')) throw new Error('latency not updated after test');
   if (textOf(instance.scoreTbody.children[0].children[4]) !== '76' || !textOf(instance.scoreTbody.children[0].children[5]).includes('66.7%') || !textOf(instance.scoreTbody.children[0].children[7]).includes('300ms')) throw new Error('single node test should refresh score reference columns');
   if ([...walk(instance.scoreTbody.children[0])].some(node => String((node.attrs || {}).class || '').includes('singbox-score-spinner'))) throw new Error('spinner should clear after test');
@@ -648,13 +652,13 @@ async function runAsyncTests() {
     const oldCfg = Object.assign({}, normal, { key: 'old', server: '10.0.0.9', present: 0, config_id: 'cfgA' });
     const newCfg = Object.assign({}, normal, { key: 'new', server: '10.0.0.9', present: 1, config_id: 'cfgB', current: null, current_ts: 0, current_ok: 0 });
     instance.scoreData = { ok: true, generated_at: now, range: 86400, bucket: 900, last_round: now, nodes: [oldCfg, newCfg] };
-    instance.scoreLive = { ['cfgA\u0000' + '10.0.0.9']: { ok: 3, current: 111, ff: 0, to: 0, ts: now + 100 } };
-    instance.scoreActive = new Set(['10.0.0.9']);
+    instance.scoreLive = { old: { ok: 3, current: 111, ff: 0, to: 0, ts: now + 100 } };
+    instance.scoreActive = new Set(['old']);
     instance.renderScoreTable();
     if (textOf(instance.scoreTbody.children[0]).includes('111ms') || [...walk(instance.scoreTbody.children[0])].some(node => String((node.attrs || {}).class || '').includes('singbox-score-spinner'))) throw new Error('inactive config row must not receive live or testing state');
     if (textOf(instance.scoreTbody.children[1]).includes('111ms')) throw new Error('live result leaked across configs');
     instance.scoreActive = new Set();
-    instance.scoreLive['cfgB\u0000' + '10.0.0.9'] = { ok: 3, current: 222, ff: 0, to: 0, ts: now + 200 };
+    instance.scoreLive['new'] = { ok: 3, current: 222, ff: 0, to: 0, ts: now + 200 };
     instance.renderScoreTable();
     if (textOf(instance.scoreTbody.children[0]).includes('222ms') || !textOf(instance.scoreTbody.children[1]).includes('222ms')) throw new Error('config-scoped live result mismatch');
     instance.scoreData = savedData;

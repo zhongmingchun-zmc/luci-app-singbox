@@ -574,6 +574,15 @@ list_profiles() {
   [ -e "$path" ] || continue
   id=${path##*/}; id=${id%.json}; valid_id "$id" && exists "$id" || continue
   lp_source=$(profile "$id" source)
+  lp_size=$(wc -c < "$path" 2>/dev/null | tr -d ' ')
+  case "$lp_size" in ''|*[!0-9]*) lp_size=0;; esac
+  lp_format='--'
+  if [ "$lp_size" -gt 0 ]; then
+   case "$(jsonfilter -i "$path" -t '@' 2>/dev/null || :)" in
+    object|array) lp_format=JSON;;
+    *) lp_format=YAML;;
+   esac
+  fi
   lp_upload=''; lp_download=''; lp_total=''; lp_expire=''; lp_traffic_updated=''
   if [ "$lp_source" = subscription ]; then
    lp_upload=$(profile "$id" upload)
@@ -582,8 +591,9 @@ list_profiles() {
    lp_expire=$(profile "$id" expire)
    lp_traffic_updated=$(profile "$id" traffic_updated)
   fi
-  printf '%s{"id":"%s","name":"%s","source":"%s","updated":"%s","upload":%s,"download":%s,"total":%s,"expire":%s,"traffic_updated":"%s"}' \
+  printf '%s{"id":"%s","name":"%s","source":"%s","updated":"%s","format":"%s","size":%s,"upload":%s,"download":%s,"total":%s,"expire":%s,"traffic_updated":"%s"}' \
    "$comma" "$id" "$(json_quote "$(profile "$id" name)")" "$(json_quote "$lp_source")" "$(json_quote "$(profile "$id" updated)")" \
+   "$lp_format" "$lp_size" \
    "$(json_num_or_null "$lp_upload")" "$(json_num_or_null "$lp_download")" "$(json_num_or_null "$lp_total")" "$(json_num_or_null "$lp_expire")" "$(json_quote "$lp_traffic_updated")"
   comma=,
  done

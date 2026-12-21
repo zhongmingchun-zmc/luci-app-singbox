@@ -173,10 +173,19 @@ elif name == 'ucode':
         expected = os.environ.get('MOCK_PROBE_SECRET', 'test-secret')
         if expected and secret != expected:
             sys.exit(3)
-        proxies_file = root / 'clash' / 'proxies.json'
-        if not proxies_file.exists():
+        outbounds_file = root / 'outbounds.json'
+        if not outbounds_file.exists():
             sys.exit(3)
-        sys.stdout.write(proxies_file.read_text())
+        non_node = {'selector', 'urltest', 'direct', 'block', 'dns'}
+        data = json.loads(outbounds_file.read_text())
+        items = []
+        for item in data.get('outbounds', []):
+            tag = item.get('tag') or ''
+            kind = str(item.get('type') or '')
+            if not tag or tag.startswith('__sb_probe') or kind.lower() in non_node:
+                continue
+            items.append({'tag': tag, 'type': kind})
+        sys.stdout.write(json.dumps({'outbounds': items}, ensure_ascii=False))
         sys.exit(0)
     if len(args) < 6 or args[1] != 'await':
         sys.exit(3)
