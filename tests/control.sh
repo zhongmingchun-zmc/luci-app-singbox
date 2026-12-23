@@ -14,7 +14,7 @@ ctl="$repo/luci-app-singbox/root/usr/libexec/singbox/control.sh"
 printf '{ "outbounds": [] }\n' > "$root/download.json"
 "$ctl" download home Home https://example.invalid/config.json 0 | grep -q '"ok":true'
 cmp "$root/download.json" "$root/data/configs/home.json"
-"$ctl" list | python3 -c 'import json,os,sys; p=next(x for x in json.load(sys.stdin)["profiles"] if x["id"]=="home"); root=os.environ["MOCK_ROOT"]; assert p["format"]=="JSON" and p["size"]==os.path.getsize(root+"/data/configs/home.json"), p'
+"$ctl" list | python3 -c 'import json,os,sys; p=next(x for x in json.load(sys.stdin)["profiles"] if x["id"]=="home"); root=os.environ["MOCK_ROOT"]; assert p["format"]=="JSON" and p["size"]==os.path.getsize(root+"/data/configs/home.json") and p["nodes"]==0, p'
 "$ctl" download '' 'HTTP 配置' http://example.invalid/config.json 0 | grep -q '"ok":true'
 generated=$("$ctl" list | python3 -c 'import json,sys; print(next(p["id"] for p in json.load(sys.stdin)["profiles"] if p["name"] == "HTTP 配置"))')
 case "$generated" in p[0-9]*) :;; *) echo 'timestamp ID not generated' >&2; exit 1;; esac
@@ -23,6 +23,9 @@ if "$ctl" download '' 'HTTP 配置' http://example.invalid/config.json 0 > "$roo
 "$ctl" download '' 'HTTP 配置' http://example.invalid/config.json 1 | grep -q '"ok":true'
 
 # Subscription response headers persist remaining traffic and expiry metadata.
+cat > "$root/download.json" <<'JSON'
+{"outbounds":[{"tag":"A","type":"vless"},{"tag":"B","type":"vmess"},{"tag":"S","type":"selector"},{"tag":"D","type":"direct"}]}
+JSON
 cat > "$root/headers.txt" <<'EOF'
 HTTP/2 302
 location: https://example.invalid/config.json
@@ -37,7 +40,7 @@ EOF
 import json, sys
 p = next(x for x in json.load(sys.stdin)["profiles"] if x["id"] == "traffic")
 assert p["upload"] == 1048576 and p["download"] == 2097152 and p["total"] == 10737418240 and p["expire"] == 1893456000, p
-assert p["traffic_updated"], p
+assert p["traffic_updated"] and p["nodes"] == 2, p
 '
 "$ctl" edit traffic 'Traffic Renamed' https://example.invalid/config.json >/dev/null
 "$ctl" list | python3 -c 'import json,sys; p=next(x for x in json.load(sys.stdin)["profiles"] if x["id"]=="traffic"); assert p["total"] == 10737418240 and p["expire"] == 1893456000, p'
@@ -352,6 +355,17 @@ grep -q '配置已更新并重启内核，但测速实例未就绪' "$root/resul
 "$ctl" view home | python3 -c 'import json,sys; assert json.load(sys.stdin)["content"] == "{\"probe_failure_update\":true}\n"'
 "$ctl" start >/dev/null
 [ -f "$root/probe-pid" ] && [ -f "$root/state/score-probe.api" ]
+
+# Connectivity failure after update rolls back and restores the previous config.
+printf '{"connect_bad":true}\n' > "$root/download.json"
+: > "$root/connect-fail"
+before=$(cat "$root/restart-count")
+if "$ctl" update-restart > "$root/result"; then echo 'update-restart survived failed connectivity' >&2; exit 1; fi
+unlink "$root/connect-fail"
+grep -q '更新后网络不通，已恢复旧配置' "$root/result"
+[ "$(cat "$root/restart-count")" -eq "$((before + 2))" ]
+"$ctl" view home | python3 -c 'import json,sys; assert json.load(sys.stdin)["content"] == "{\"probe_failure_update\":true}\n"'
+"$ctl" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["state"] == "running" and d["actual"] == "home", d'
 
 # Local files cannot be updated, and no restart is attempted.
 "$SB_UCI" set singbox.main.active_config=localtest

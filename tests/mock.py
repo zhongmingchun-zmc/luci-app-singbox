@@ -71,6 +71,9 @@ elif name == 'jsonfilter':
             for instance in service.get('instances', {}).values():
                 if instance.get('pid'):
                     print(instance['pid'])
+    elif expression == '@.outbounds[*].type':
+        for item in value.get('outbounds', []):
+            print(item.get('type', ''))
     elif expression == '@.board_name':
         print(value['board_name'])
     else:
@@ -248,6 +251,10 @@ elif name == 'curl':
     if url:
         parsed = urlsplit(url)
         path = unquote(parsed.path)
+        if path == '/generate_204':
+            if (root / 'connect-fail').exists():
+                sys.exit(7)
+            emit('', 204)
         if path == '/version':
             if (root / 'probe-down').exists():
                 sys.exit(7)

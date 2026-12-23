@@ -22,6 +22,9 @@ sh "$score" init >/dev/null
 [ "$("$SB_UCI" -q get singbox.score.timeout_ms)" = 2000 ]
 [ "$("$SB_UCI" -q get singbox.score.interval_sec)" = 60 ]
 [ "$("$SB_UCI" -q get singbox.score.threads)" = 1 ]
+[ "$("$SB_UCI" -q get singbox.score.start_time)" = '19:00' ]
+[ "$("$SB_UCI" -q get singbox.score.end_time)" = '23:00' ]
+export SB_CLOCK_HM=20:00
 [ -f "$root/score/.master-default-off" ]
 if grep -q 'singbox-score-managed' "$root/crontab"; then echo 'score cron must be off by default' >&2; exit 1; fi
 grep -q '# singbox-managed$' "$root/crontab"
@@ -56,9 +59,19 @@ fi
 if sh "$score" save-settings 1 'https://example.com/204' 2000 60 5 > "$root/result"; then
  echo 'invalid thread count accepted' >&2; exit 1
 fi
+if sh "$score" save-settings 1 'https://example.com/204' 2000 60 2 19:00 24:00 > "$root/result"; then
+ echo 'invalid end time accepted' >&2; exit 1
+fi
+if sh "$score" save-settings 1 'https://example.com/204' 2000 60 2 9:00 23:00 > "$root/result"; then
+ echo 'unpadded start time accepted' >&2; exit 1
+fi
 sh "$score" save-settings 1 'https://example.com/204' 1500 300 4 > "$root/result"
 grep -q '"ok":true' "$root/result"
 [ "$("$SB_UCI" -q get singbox.score.threads)" = 4 ]
+sh "$score" save-settings 1 'https://example.com/204' 1500 300 4 20:00 23:30 > "$root/result"
+grep -q '"ok":true' "$root/result"
+[ "$("$SB_UCI" -q get singbox.score.start_time)" = '20:00' ]
+[ "$("$SB_UCI" -q get singbox.score.end_time)" = '23:30' ]
 grep -q '^\*/5 \* \* \* \* /usr/libexec/singbox/score.sh scheduled ' "$root/crontab"
 grep -q '# singbox-managed$' "$root/crontab"
 [ "$(grep -c '# singbox-score-managed' "$root/crontab")" -eq 1 ]
@@ -114,7 +127,7 @@ cat > "$root/clash/delays.json" <<'JSON'
 }
 JSON
 
-sh "$score" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["available"] and d["total_nodes"] == 0 and d["interval_sec"] == 60 and d["timeout_ms"] == 2000 and d["threads"] == 2 and d["active"] == [] and d["live"] == []'
+sh "$score" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["available"] and d["total_nodes"] == 0 and d["interval_sec"] == 60 and d["timeout_ms"] == 2000 and d["threads"] == 2 and d["start_time"] == "20:00" and d["end_time"] == "23:30" and d["in_window"] and d["active"] == [] and d["live"] == []'
 sh "$score" sync | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["total"] == 6 and d["present"] == 6 and d["missing"] == 0, d'
 python3 - <<'PY'
 import pathlib
@@ -256,6 +269,18 @@ for hist in (root / 'score/history').glob('*.tsv'):
     assert '\tuuid-b\t' not in hist.read_text(), hist
 PY
 
+# A fresh lock without a pid is still starting; only an aged empty lock is stale.
+mkdir "$root/state/score.lock"
+cat > "$root/state/score.json" <<'JSON'
+{"running":1,"started_at":1797000000,"finished_at":0,"done":1,"total":5,"error":""}
+JSON
+sh "$score" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["running"] == 1 and d["done"] == 1 and d["error"] == "", d'
+[ -d "$root/state/score.lock" ]
+touch -t 202001010000 "$root/state/score.lock"
+sh "$score" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["running"] and "中断" in d["error"], d'
+[ ! -d "$root/state/score.lock" ]
+rm -f "$root/state/score.json"
+
 # Single-node test works while the round lock is held and reports live/active state.
 mkdir -p "$root/state/score.active"
 echo uuid-a > "$root/state/score.active/round.1"
@@ -314,7 +339,26 @@ p.write_text(json.dumps(d, ensure_ascii=False))
 PY
 
 # Scheduled test honours enabled flag; run-async works and rejects an active lock.
+"$SB_UCI" set singbox.score.start_time=19:00
+"$SB_UCI" set singbox.score.end_time=23:00
+for hm in 18:59:false 19:00:true 22:59:true 23:00:false; do
+ hm_now=${hm%%:*:*}; hm_expect=${hm##*:}
+ SB_CLOCK_HM=$hm_now sh "$score" status | HM_EXPECT=$hm_expect python3 -c 'import json,os,sys; d=json.load(sys.stdin); assert d["in_window"] == (os.environ["HM_EXPECT"] == "true"), d'
+done
+"$SB_UCI" set singbox.score.start_time=23:00
+"$SB_UCI" set singbox.score.end_time=01:00
+SB_CLOCK_HM=23:30 sh "$score" status | python3 -c 'import json,sys; assert json.load(sys.stdin)["in_window"]'
+SB_CLOCK_HM=00:30 sh "$score" status | python3 -c 'import json,sys; assert json.load(sys.stdin)["in_window"]'
+SB_CLOCK_HM=12:00 sh "$score" status | python3 -c 'import json,sys; assert not json.load(sys.stdin)["in_window"]'
+"$SB_UCI" set singbox.score.start_time=00:00
+"$SB_UCI" set singbox.score.end_time=00:00
+SB_CLOCK_HM=12:00 sh "$score" status | python3 -c 'import json,sys; assert json.load(sys.stdin)["in_window"]'
+"$SB_UCI" set singbox.score.start_time=19:00
+"$SB_UCI" set singbox.score.end_time=23:00
 lines_before=$(cat "$root/score/history"/*.tsv | wc -l | tr -d ' ')
+SB_CLOCK_HM=18:59 sh "$score" scheduled
+SB_CLOCK_HM=23:00 sh "$score" scheduled
+[ "$(cat "$root/score/history"/*.tsv | wc -l | tr -d ' ')" -eq "$lines_before" ] || { echo 'scheduled round ran outside score window' >&2; exit 1; }
 "$SB_UCI" set singbox.score.enabled=0
 sh "$score" scheduled
 [ "$(cat "$root/score/history"/*.tsv | wc -l | tr -d ' ')" -eq "$lines_before" ]

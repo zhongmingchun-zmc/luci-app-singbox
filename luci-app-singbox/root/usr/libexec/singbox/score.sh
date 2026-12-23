@@ -27,6 +27,8 @@ DEFAULT_URL='http://www.gstatic.com/generate_204'
 DEFAULT_TIMEOUT=2000
 DEFAULT_INTERVAL_SEC=60
 DEFAULT_THREADS=1
+DEFAULT_START_TIME='19:00'
+DEFAULT_END_TIME='23:00'
 RETENTION_DAYS=30
 RANGE_DEFAULT=86400
 BEST_MIN_ROUNDS=3
@@ -83,6 +85,22 @@ valid_bool() { [ "$1" = 0 ] || [ "$1" = 1 ]; }
 valid_timeout() { case "$1" in ''|*[!0-9]*) return 1;; esac; [ "$1" -ge 500 ] && [ "$1" -le 30000 ]; }
 valid_interval() { case "$1" in 15|30|60|300|600|900|1800|3600) return 0;; *) return 1;; esac; }
 valid_threads() { case "$1" in 1|2|3|4) return 0;; *) return 1;; esac; }
+valid_clock() { case "$1" in [01][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) return 0;; *) return 1;; esac; }
+clock_minutes() {
+ cm_time=${1:-}
+ cm_h=${cm_time%%:*}; cm_m=${cm_time#*:}
+ cm_h=${cm_h#0}; [ -n "$cm_h" ] || cm_h=0
+ cm_m=${cm_m#0}; [ -n "$cm_m" ] || cm_m=0
+ case "$cm_h$cm_m" in *[!0-9]*) return 1;; esac
+ printf '%s' $((cm_h * 60 + cm_m))
+}
+clock_hm() {
+ if [ -n "${SB_CLOCK_HM:-}" ]; then
+  printf '%s' "$SB_CLOCK_HM"
+ else
+  date '+%H:%M'
+ fi
+}
 
 sget() { "$UCI" -q get "singbox.score.$1" 2>/dev/null || :; }
 score_enabled() { case "$(sget enabled)" in 0) printf '0';; *) printf '1';; esac; }
@@ -104,6 +122,19 @@ score_interval_sec() {
  printf '%s' "$v"
 }
 score_threads() { v=$(sget threads); valid_threads "$v" || v=$DEFAULT_THREADS; printf '%s' "$v"; }
+score_start_time() { v=$(sget start_time); valid_clock "$v" || v=$DEFAULT_START_TIME; printf '%s' "$v"; }
+score_end_time() { v=$(sget end_time); valid_clock "$v" || v=$DEFAULT_END_TIME; printf '%s' "$v"; }
+score_in_window() {
+ sw_start=$(score_start_time); sw_end=$(score_end_time)
+ sw_sm=$(clock_minutes "$sw_start"); sw_em=$(clock_minutes "$sw_end")
+ [ "$sw_sm" -eq "$sw_em" ] && return 0
+ sw_now=$(clock_minutes "$(clock_hm)")
+ if [ "$sw_sm" -lt "$sw_em" ]; then
+  [ "$sw_now" -ge "$sw_sm" ] && [ "$sw_now" -lt "$sw_em" ]
+ else
+  [ "$sw_now" -ge "$sw_sm" ] || [ "$sw_now" -lt "$sw_em" ]
+ fi
+}
 
 ensure_dirs() {
  mkdir -p "$SCORE_DIR" "$HIST_DIR" "$STATE" "$ACTIVE_DIR" "$LIVE_DIR" 2>/dev/null || :
@@ -223,7 +254,13 @@ lock_busy() {
  [ -d "$LOCK" ] || return 1
  lp=$(cat "$LOCK/pid" 2>/dev/null || :)
  case "$lp" in
-  ''|*[!0-9]*) rm -f "$LOCK/pid" 2>/dev/null || :; rmdir "$LOCK" 2>/dev/null || :; return 1;;
+  '')
+   lm=$(ctl_path_mtime "$LOCK"); ln=$(date +%s)
+   case "$lm" in ''|*[!0-9]*) return 0;; esac
+   [ $((ln - lm)) -lt 2 ] && return 0
+   rm -f "$LOCK/pid" 2>/dev/null || :; rmdir "$LOCK" 2>/dev/null || :; return 1
+   ;;
+  *[!0-9]*) rm -f "$LOCK/pid" 2>/dev/null || :; rmdir "$LOCK" 2>/dev/null || :; return 1;;
  esac
  kill -0 "$lp" 2>/dev/null && return 0
  rm -f "$LOCK/pid" 2>/dev/null || :; rmdir "$LOCK" 2>/dev/null || :; return 1
@@ -472,6 +509,8 @@ cmd_init() {
  fi
  [ -n "$(sget url)" ] || "$UCI" set "singbox.score.url=$DEFAULT_URL" 2>/dev/null || :
  [ -n "$(sget timeout_ms)" ] || "$UCI" set singbox.score.timeout_ms=$DEFAULT_TIMEOUT 2>/dev/null || :
+ valid_clock "$(sget start_time)" || "$UCI" set "singbox.score.start_time=$DEFAULT_START_TIME" 2>/dev/null || :
+ valid_clock "$(sget end_time)" || "$UCI" set "singbox.score.end_time=$DEFAULT_END_TIME" 2>/dev/null || :
  if ! valid_interval "$(sget interval_sec)"; then
   iv=$DEFAULT_INTERVAL_SEC
   case "$(sget interval_min)" in
@@ -1045,9 +1084,11 @@ cmd_test_one() {
 }
 
 cmd_save_settings() {
- ss_enabled=${1:-}; ss_url=${2:-}; ss_timeout=${3:-}; ss_interval=${4:-}; ss_threads=${5:-}
+ ss_enabled=${1:-}; ss_url=${2:-}; ss_timeout=${3:-}; ss_interval=${4:-}; ss_threads=${5:-}; ss_start=${6:-}; ss_end=${7:-}
  [ -n "$ss_threads" ] || ss_threads=$(score_threads)
- valid_bool "$ss_enabled" && valid_url "$ss_url" && valid_timeout "$ss_timeout" && valid_interval "$ss_interval" && valid_threads "$ss_threads" || fail '评分设置参数无效'
+ [ -n "$ss_start" ] || ss_start=$(score_start_time)
+ [ -n "$ss_end" ] || ss_end=$(score_end_time)
+ valid_bool "$ss_enabled" && valid_url "$ss_url" && valid_timeout "$ss_timeout" && valid_interval "$ss_interval" && valid_threads "$ss_threads" && valid_clock "$ss_start" && valid_clock "$ss_end" || fail '评分设置参数无效'
  acquire_ctl_lock || fail '操作繁忙，请稍后重试'
  trap release_ctl_lock EXIT
  trap 'release_ctl_lock; exit 1' HUP INT TERM
@@ -1058,6 +1099,8 @@ cmd_save_settings() {
  "$UCI" set "singbox.score.timeout_ms=$ss_timeout"
  "$UCI" set "singbox.score.interval_sec=$ss_interval"
  "$UCI" set "singbox.score.threads=$ss_threads"
+ "$UCI" set "singbox.score.start_time=$ss_start"
+ "$UCI" set "singbox.score.end_time=$ss_end"
  "$UCI" commit singbox || fail '无法保存评分设置'
  chmod 600 /etc/config/singbox 2>/dev/null || :
  write_cron || fail '更新定时任务失败'
@@ -1066,6 +1109,8 @@ cmd_save_settings() {
 
 cmd_status() {
  st_now=$(now_epoch)
+ st_start_time=$(score_start_time); st_end_time=$(score_end_time)
+ st_in_window=false; score_in_window && st_in_window=true
  st_avail=false; st_probe=false; st_msg=''
  if [ -z "$(running_pid)" ]; then
   st_msg='内核未运行'
@@ -1108,9 +1153,9 @@ cmd_status() {
    else printf "[\"%s\",%d,%d,%d,%d,%d]", jesc($2), $3 + 0, med + 0, $5 + 0, $6 + 0, $1 + 0
   }
   END { printf "]" }')
- printf '{"ok":true,"now":%s,"available":%s,"probe_available":%s,"message":"%s","running":%s,"started_at":%s,"finished_at":%s,"done":%s,"total":%s,"error":"%s","last_round":%s,"enabled":%s,"url":"%s","timeout_ms":%s,"interval_sec":%s,"threads":%s,"total_nodes":%s,"present_nodes":%s,"missing_nodes":%s,"active":%s,"live":%s}\n' \
+ printf '{"ok":true,"now":%s,"available":%s,"probe_available":%s,"message":"%s","running":%s,"started_at":%s,"finished_at":%s,"done":%s,"total":%s,"error":"%s","last_round":%s,"enabled":%s,"url":"%s","timeout_ms":%s,"interval_sec":%s,"threads":%s,"start_time":"%s","end_time":"%s","in_window":%s,"total_nodes":%s,"present_nodes":%s,"missing_nodes":%s,"active":%s,"live":%s}\n' \
   "$st_now" "$st_avail" "$st_probe" "$(json_quote "$st_msg")" "$st_running" "$st_started" "$st_finished" "$st_done" "$st_total" \
-  "$(json_quote "$st_error")" "$st_lr" "$(score_enabled)" "$(json_quote "$(score_url)")" "$(score_timeout)" "$(score_interval_sec)" "$(score_threads)" "$COUNT_TOTAL" "$COUNT_PRESENT" "$COUNT_MISSING" "$st_active" "$st_live"
+  "$(json_quote "$st_error")" "$st_lr" "$(score_enabled)" "$(json_quote "$(score_url)")" "$(score_timeout)" "$(score_interval_sec)" "$(score_threads)" "$st_start_time" "$st_end_time" "$st_in_window" "$COUNT_TOTAL" "$COUNT_PRESENT" "$COUNT_MISSING" "$st_active" "$st_live"
 }
 
 cmd_data() {
@@ -1306,6 +1351,7 @@ case "$ACTION" in
  init) cmd_init;;
  scheduled)
   [ "$(score_enabled)" = 1 ] || exit 0
+  score_in_window || exit 0
   [ -n "$(running_pid)" ] || exit 0
   ctl_lock_busy && exit 0
   lock_busy && exit 0
@@ -1331,6 +1377,6 @@ case "$ACTION" in
  delete-missing) cmd_delete_missing;;
  status) cmd_status;;
  data) cmd_data "${1:-}";;
- save-settings) cmd_save_settings "${1:-}" "${2:-}" "${3:-}" "${4:-}" "${5:-}";;
+ save-settings) cmd_save_settings "${1:-}" "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" "${7:-}";;
  *) fail '不支持的操作';;
 esac

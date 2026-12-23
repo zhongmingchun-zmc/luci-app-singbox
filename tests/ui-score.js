@@ -180,7 +180,7 @@ const scoreColorOf = row => {
 if (scoreColorOf(rowA) !== '#16a34a' || scoreColorOf(rowB) !== '#2563eb' || scoreColorOf(rowC) !== '#dc2626') throw new Error('score colors wrong: ' + [scoreColorOf(rowA), scoreColorOf(rowB), scoreColorOf(rowC)].join(','));
 const mobileLabels = rowA.children.map(cell => cell.attrs['data-label'] || '');
 if (mobileLabels.join(',') !== '配置,,协议,推荐程度,综合评分,可用率,最新延迟,周期平均,测速时间') throw new Error('mobile card labels missing: ' + mobileLabels.join(','));
-if (!source.includes('grid-template-columns:repeat(12,minmax(0,1fr))') || !source.includes('grid-template-columns:repeat(5,minmax(0,1fr))')) throw new Error('mobile card/tab grid css missing');
+if (!source.includes('grid-template-columns:repeat(12,minmax(0,1fr))') || !source.includes('grid-template-columns:repeat(6,minmax(0,1fr))')) throw new Error('mobile card/tab grid css missing');
 if (!source.includes('text-overflow:ellipsis;white-space:nowrap;overflow-wrap:normal') || !source.includes('font-size:12px;line-height:1.4')) throw new Error('mobile node name should be compact and ellipsis-truncated');
 if (!source.includes('.singbox-score-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;overflow-wrap:normal;line-height:1.35}') || !source.includes('.singbox-score-name-line{display:flex;align-items:center;gap:4px;flex-wrap:nowrap;min-width:0}')) throw new Error('score name should stay single-line to keep row height stable');
 if (!source.includes('.singbox-score-best-badge{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;box-sizing:border-box;height:16px;padding:0 5px;border-radius:8px;') || !source.includes('font-size:11px;font-weight:700;line-height:14px;')) throw new Error('best badge height should match score text line to keep row height stable');
@@ -326,9 +326,12 @@ if (instance.scoreDeleteBtn.disabled) throw new Error('delete missing should be 
 if (!instance.scoreMasterToggle.checked) throw new Error('master toggle should be checked when enabled');
 const statusText = textOf(instance.scoreStatusLine);
 if (!statusText.includes('内核中 1') || !statusText.includes('失效 1') || statusText.includes('缺失') || !statusText.includes('每 1 分钟') || !statusText.includes('2 线程')) throw new Error('status text wrong: ' + statusText);
+if (!statusText.includes('测速时间：19:00–23:00') || !statusText.includes('测速频率：每 1 分钟')) throw new Error('score schedule text wrong: ' + statusText);
 const normalSlot = instance.scoreStatusLine.children[0];
 if (!normalSlot || !String(normalSlot.style.width).includes('17em')) throw new Error('status time slot width missing');
 if (instance.scoreStatusLine.children.length !== 5 || instance.scoreStatusLine.children[0].attrs.class !== 'singbox-score-status-item' || instance.scoreStatusLine.children[1].attrs.class !== 'singbox-score-status-sep') throw new Error('status line phrase/separator structure wrong');
+instance.renderScoreStatus({ ok: true, available: true, running: 0, enabled: 1, interval_sec: 60, threads: 2, start_time: '19:00', end_time: '23:00', in_window: false, total_nodes: 0, present_nodes: 0, missing_nodes: 0 });
+if (!textOf(instance.scoreStatusLine).includes('当前时段外')) throw new Error('outside-window status hint missing');
 
 instance.renderScoreStatus({
   ok: true, available: true, running: 1, done: 3, total: 10, error: '', last_round: now,
@@ -387,10 +390,10 @@ if (!failedRedDots.length || failedRedLines.length) throw new Error('failed char
 if (!textOf(modal.content[0]).includes('红点')) throw new Error('failed marker legend missing');
 
 modal = null;
-instance.scoreStatus = { enabled: 1, available: true, url: 'https://example.com/x', timeout_ms: 9000, interval_sec: 900, threads: 4 };
+instance.scoreStatus = { enabled: 1, available: true, url: 'https://example.com/x', timeout_ms: 9000, interval_sec: 900, threads: 4, start_time: '19:00', end_time: '23:00' };
 instance.openScoreSettings();
 if (!modal || modal.title !== '评分设置') throw new Error('settings modal not opened');
-if (!textOf(modal.content[0]).includes('测速周期')) throw new Error('settings fields missing');
+if (!textOf(modal.content[0]).includes('测速频率') || !textOf(modal.content[0]).includes('测速时间')) throw new Error('settings fields missing');
 if (!textOf(modal.content[0]).includes('并发测速线程数')) throw new Error('threads setting missing');
 if (!textOf(modal.content[0]).includes('默认 1')) throw new Error('threads default hint should be 1');
 if (textOf(modal.content[0]).includes('默认 URL')) throw new Error('default hint text should be removed');
@@ -407,9 +410,9 @@ if (!modalSelect || modalSelect.value !== '900') throw new Error('interval selec
 const optionValues = (modalSelect.options || []).map(item => String(item.value));
 if (!optionValues.includes('15') || !optionValues.includes('30')) throw new Error('15s/30s interval options missing');
 const modalInputs = [...walk(modal.content[0])].filter(node => node.tagName === 'INPUT');
-if (modalInputs[0].value !== 'https://example.com/x' || modalInputs[1].value !== '9000' || modalInputs[2].value !== '4') throw new Error('settings initial values wrong');
+if (modalInputs[0].value !== 'https://example.com/x' || modalInputs[1].value !== '9000' || modalInputs[2].value !== '19:00' || modalInputs[3].value !== '23:00' || modalInputs[4].value !== '4') throw new Error('settings initial values wrong');
 footer.children[0].attrs.click();
-if (modalInputs[0].value !== 'http://www.gstatic.com/generate_204' || modalInputs[1].value !== '2000' || modalInputs[2].value !== '1') throw new Error('restore defaults failed');
+if (modalInputs[0].value !== 'http://www.gstatic.com/generate_204' || modalInputs[1].value !== '2000' || modalInputs[2].value !== '19:00' || modalInputs[3].value !== '23:00' || modalInputs[4].value !== '1') throw new Error('restore defaults failed');
 if (modalSelect.value !== '60') throw new Error('restore default interval failed');
 
 const stepper = instance.buildScoreThreadsStepper(2);
@@ -443,6 +446,45 @@ instance.showTab('score');
 if (instance.activeTab !== 'score' || instance.loadSavedTab() !== 'score') throw new Error('tab persistence score failed');
 storage['singbox-active-tab'] = 'unknown';
 if (instance.loadSavedTab() !== 'start') throw new Error('invalid saved tab should fallback to start');
+
+// System direct tab: 9 columns, rate deltas, duration, and mobile cards.
+if (!source.includes("['direct','系统直连']") || !source.includes("buildListTable('singbox-direct-table'") || !source.includes("'系统直连'")) throw new Error('direct tab/table missing');
+if (!source.includes("const DIRECT_COLUMNS = [") || !source.includes("{ key:'down_rate', label:'下载速度'") || !source.includes("{ key:'duration', label:'连接时间'")) throw new Error('direct columns missing');
+if (!source.includes('#singbox-direct-table{width:100% !important;min-width:780px;table-layout:fixed;margin:0}') || !source.includes('#singbox-direct-table tbody tr.singbox-direct-row{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));')) throw new Error('direct desktop/mobile table css missing');
+if (!source.includes("this.directStatusLine = E('div'") || !source.includes("poll.add(this._directPoller, 2)")) throw new Error('direct status or 2s polling missing');
+instance.directStatusLine = mkEl('div');
+instance.directTbody = mkEl('tbody');
+instance.directSamples = {};
+instance.directRates = {};
+instance.activeTab = 'direct';
+const directFlow = {
+  id:'tcp|192.168.100.23|53001|93.184.216.34|443', proto:'tcp', src:'192.168.100.23', src_port:'53001',
+  dst:'93.184.216.34', dst_port:'443', device:'phone', domain:'api.example.cn',
+  upload_bytes:1000, download_bytes:2000, first_seen:now - 60
+};
+const directData1 = { ok:true, now, accounting:true, dns:true, total_flows:1, shown_flows:1, truncated:false, flows:[directFlow] };
+instance.ingestDirectData(directData1);
+instance.renderDirectStatus(directData1);
+instance.renderDirectTable();
+if (instance.directTbody.children.length !== 1) throw new Error('direct row missing');
+const directRow = instance.directTbody.children[0];
+if (!String(directRow.attrs.class).includes('singbox-direct-row')) throw new Error('direct row class missing');
+if (!textOf(directRow).includes('phone') || !textOf(directRow).includes('192.168.100.23') || !textOf(directRow).includes('api.example.cn')) throw new Error('direct device/domain missing: ' + textOf(directRow));
+if (!textOf(directRow).includes('93.184.216.34') || !textOf(directRow).includes('TCP')) throw new Error('direct target/proto missing');
+if (!textOf(directRow).includes('1.95 KB') || !textOf(directRow).includes('1 分 0 秒')) throw new Error('direct volume/duration wrong: ' + textOf(directRow));
+if (![...walk(directRow)].filter(node => node.tagName === 'TD').every(node => node.attrs['data-label'])) throw new Error('direct mobile data-label missing');
+const directData2 = Object.assign({}, directData1, {
+ now:now + 2,
+ flows:[Object.assign({}, directFlow, { upload_bytes:3048, download_bytes:6096 })]
+});
+instance.ingestDirectData(directData2);
+instance.renderDirectTable();
+const directRow2 = instance.directTbody.children[0];
+if (!textOf(directRow2).includes('1 KB/s') || !textOf(directRow2).includes('2 KB/s')) throw new Error('direct rate delta wrong: ' + textOf(directRow2));
+if (instance.directRates[directFlow.id].down !== 2048) throw new Error('direct down rate math wrong');
+instance.directData = { ok:true, now, accounting:true, dns:true, flows:[] };
+instance.renderDirectTable();
+if (!String(instance.directTbody.children[0].attrs.class).includes('singbox-direct-empty')) throw new Error('direct empty row missing');
 
 // Best-node list: toggle, back arrow, toast, voting threshold, and optional badges in the default list.
 if (!source.includes("'singbox-score-best-btn singbox-score-best-pc'") || !source.includes("'singbox-score-best-btn singbox-score-best-mobile'")) throw new Error('best node buttons missing');
@@ -727,22 +769,28 @@ async function runAsyncTests() {
 
   let savedArgs = null;
   modal = null;
-  instance.scoreStatus = { ok: true, available: true, enabled: 1, url: 'https://example.com/x', timeout_ms: 9000, interval_sec: 900, threads: 4, total_nodes: 1, present_nodes: 1, missing_nodes: 0 };
+  instance.scoreStatus = { ok: true, available: true, enabled: 1, url: 'https://example.com/x', timeout_ms: 9000, interval_sec: 900, threads: 4, start_time: '19:00', end_time: '23:00', total_nodes: 1, present_nodes: 1, missing_nodes: 0 };
   instance.openScoreSettings();
   const settingsSelect = findCustomSelect(modal.content[0], 'score-interval');
   settingsSelect.value = '15';
   const settingsInputs = [...walk(modal.content[0])].filter(node => node.tagName === 'INPUT');
   rpcHandlers.score_save_settings = async (...args) => { savedArgs = args; return { ok: true }; };
-  rpcHandlers.score_status = async () => ({ ok: true, available: true, enabled: 1, url: 'http://example.com/204', timeout_ms: 9000, interval_sec: 15, threads: 4, total_nodes: 1, present_nodes: 1, missing_nodes: 0 });
+  rpcHandlers.score_status = async () => ({ ok: true, available: true, enabled: 1, url: 'http://example.com/204', timeout_ms: 9000, interval_sec: 15, threads: 4, start_time: '19:00', end_time: '23:00', total_nodes: 1, present_nodes: 1, missing_nodes: 0 });
   settingsInputs[0].value = 'not-a-url';
   modal.content[1].children[2].attrs.click();
   await new Promise(resolve => setImmediate(resolve));
   if (savedArgs) throw new Error('invalid settings url should be rejected');
   if (!instance.lastToast || instance.lastToast.type !== 'error') throw new Error('invalid url toast missing');
   settingsInputs[0].value = 'http://example.com/204';
+  settingsInputs[2].value = '25:00';
   modal.content[1].children[2].attrs.click();
   await new Promise(resolve => setImmediate(resolve));
-  if (!savedArgs || savedArgs[1] !== 'http://example.com/204' || savedArgs[3] !== 15) throw new Error('settings should accept http url and save interval seconds: ' + JSON.stringify(savedArgs));
+  if (savedArgs) throw new Error('invalid settings time should be rejected');
+  if (!instance.lastToast || instance.lastToast.type !== 'error') throw new Error('invalid time toast missing');
+  settingsInputs[2].value = '19:00';
+  modal.content[1].children[2].attrs.click();
+  await new Promise(resolve => setImmediate(resolve));
+  if (!savedArgs || savedArgs[1] !== 'http://example.com/204' || savedArgs[3] !== 15 || savedArgs[5] !== '19:00' || savedArgs[6] !== '23:00') throw new Error('settings should accept http url and save interval seconds/time window: ' + JSON.stringify(savedArgs));
   if (instance.lastToast.message !== '测速 URL 已保存，需重启 SingBox 后生效' || instance.lastToast.type !== 'success') throw new Error('settings url change toast wrong');
   modal = null;
   instance.openScoreSettings();

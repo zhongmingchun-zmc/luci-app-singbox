@@ -4,11 +4,12 @@ set -u
 umask 077
 CTL=/usr/libexec/singbox/control.sh
 SCORE=/usr/libexec/singbox/score.sh
+DIRECT=/usr/libexec/singbox/direct.sh
 UPLOADS=/var/run/singbox/uploads
 MAX=10485760
 if [ "${1:-}" = list ]; then
  cat <<'JSON'
-{"status":{},"profiles":{},"view":{"id":""},"edit":{"id":"","name":"","url":""},"logs":{},"log_write":{"level":"","message":""},"log_clear":{"kind":""},"download":{"id":"","name":"","url":"","replace":0},"update":{"id":""},"update_restart":{},"select":{"id":"","apply":0},"start":{},"stop":{},"restart":{},"delete":{"id":""},"settings":{"auto":0,"times":"","delay":0,"panel":"","boot":0},"save":{"id":"","auto":0,"times":"","delay":0,"panel":"","boot":0,"score_enabled":0},"upload_begin":{},"upload_chunk":{"token":"","data":""},"upload_finish":{"token":"","id":"","name":"","replace":0,"source":"","url":""},"upload_abort":{"token":""},"score_status":{},"score_data":{"range":86400},"score_run":{},"score_test_node":{"key":"","server":""},"score_sync":{},"score_delete_missing":{},"score_save_settings":{"enabled":1,"url":"","timeout":2000,"interval":60,"threads":1}}
+{"status":{},"profiles":{},"view":{"id":""},"edit":{"id":"","name":"","url":""},"logs":{},"log_write":{"level":"","message":""},"log_clear":{"kind":""},"download":{"id":"","name":"","url":"","replace":0},"update":{"id":""},"update_restart":{},"select":{"id":"","apply":0},"start":{},"stop":{},"restart":{},"delete":{"id":""},"settings":{"auto":0,"times":"","delay":0,"panel":"","boot":0},"save":{"id":"","auto":0,"times":"","delay":0,"panel":"","boot":0,"score_enabled":0},"upload_begin":{},"upload_chunk":{"token":"","data":""},"upload_finish":{"token":"","id":"","name":"","replace":0,"source":"","url":""},"upload_abort":{"token":""},"score_status":{},"score_data":{"range":86400},"score_run":{},"score_test_node":{"key":"","server":""},"score_sync":{},"score_delete_missing":{},"score_save_settings":{"enabled":1,"url":"","timeout":2000,"interval":60,"threads":1,"start_time":"19:00","end_time":"23:00"},"direct":{}}
 JSON
  exit 0
 fi
@@ -147,6 +148,7 @@ case "${2:-}" in
   "$SCORE" test-node "$node_key" || :;;
  score_sync) "$SCORE" sync || :;;
  score_delete_missing) "$SCORE" delete-missing || :;;
- score_save_settings) "$SCORE" save-settings "$(arg enabled)" "$(arg url)" "$(arg timeout)" "$(arg interval)" "$(arg threads)" || :;;
+ score_save_settings) "$SCORE" save-settings "$(arg enabled)" "$(arg url)" "$(arg timeout)" "$(arg interval)" "$(arg threads)" "$(arg start_time)" "$(arg end_time)" || :;;
+ direct) "$DIRECT" snapshot || :;;
  *) error '不支持的操作';;
 esac

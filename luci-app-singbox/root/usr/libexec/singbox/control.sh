@@ -449,6 +449,20 @@ wait_probe_ready() {
  done
  return 1
 }
+connectivity_ok() {
+ co_url=$("$UCI" -q get singbox.score.url 2>/dev/null || :)
+ [ -n "$co_url" ] || co_url='http://www.gstatic.com/generate_204'
+ co_i=0
+ while [ "$co_i" -lt 2 ]; do
+  co_i=$((co_i+1))
+  if curl --fail --silent --show-error --location --max-redirs 3 --proto '=http,https' --proto-redir '=http,https' \
+   --connect-timeout 5 --max-time 10 -o /dev/null "$co_url" >/dev/null 2>&1; then
+   return 0
+  fi
+  [ "$co_i" -ge 2 ] || sleep 2
+ done
+ return 1
+}
 wait_stopped() {
  ws_pid=$1; ws_probe=$2; ws_i=0
  while [ "$ws_i" -lt 10 ]; do
@@ -576,6 +590,8 @@ list_profiles() {
   lp_source=$(profile "$id" source)
   lp_size=$(wc -c < "$path" 2>/dev/null | tr -d ' ')
   case "$lp_size" in ''|*[!0-9]*) lp_size=0;; esac
+  lp_nodes=$(jsonfilter -i "$path" -e '@.outbounds[*].type' 2>/dev/null | awk 'NF && $0 != "selector" && $0 != "urltest" && $0 != "direct" && $0 != "block" && $0 != "dns" { n++ } END { print n + 0 }')
+  case "$lp_nodes" in ''|*[!0-9]*) lp_nodes=0;; esac
   lp_format='--'
   if [ "$lp_size" -gt 0 ]; then
    case "$(jsonfilter -i "$path" -t '@' 2>/dev/null || :)" in
@@ -591,9 +607,9 @@ list_profiles() {
    lp_expire=$(profile "$id" expire)
    lp_traffic_updated=$(profile "$id" traffic_updated)
   fi
-  printf '%s{"id":"%s","name":"%s","source":"%s","updated":"%s","format":"%s","size":%s,"upload":%s,"download":%s,"total":%s,"expire":%s,"traffic_updated":"%s"}' \
+  printf '%s{"id":"%s","name":"%s","source":"%s","updated":"%s","format":"%s","size":%s,"nodes":%s,"upload":%s,"download":%s,"total":%s,"expire":%s,"traffic_updated":"%s"}' \
    "$comma" "$id" "$(json_quote "$(profile "$id" name)")" "$(json_quote "$lp_source")" "$(json_quote "$(profile "$id" updated)")" \
-   "$lp_format" "$lp_size" \
+   "$lp_format" "$lp_size" "$lp_nodes" \
    "$(json_num_or_null "$lp_upload")" "$(json_num_or_null "$lp_download")" "$(json_num_or_null "$lp_total")" "$(json_num_or_null "$lp_expire")" "$(json_quote "$lp_traffic_updated")"
   comma=,
  done
@@ -665,20 +681,30 @@ replace_file() {
  [ ! -f "$backup" ] || chmod 600 "$backup"
  mv -f "$tmp" "$old" || fail '保存失败'
  chmod 600 "$old"
+ replace_rollback() {
+  rr_reason=${1:-启动失败}
+  [ -f "$backup" ] || fail '更新失败，旧配置备份不存在'
+  rt=$(mktemp "$CONFIGS/.rollback.XXXXXX") || fail '回滚暂存失败，请检查备份'
+  cp "$backup" "$rt" && chmod 600 "$rt" && mv -f "$rt" "$old" || fail '回滚失败，请检查备份'
+  log_client info "当前配置：$name"
+  log_client info "重启内核"
+  if ! service_restart_wait; then record '更新失败，旧服务恢复失败；备份已保留'; fail '更新失败且旧服务未恢复，请检查备份'; fi
+  log_client info "重启成功"
+  record '更新失败，已回滚'
+  fail "更新后${rr_reason}，已恢复旧配置"
+ }
  if [ "$restart" -eq 1 ] && [ "$was_running" -eq 1 ]; then
   log_client info "当前配置：$name"
   log_client info "重启内核"
   if ! service_restart_wait; then
    log_client error "重启失败"
-   rt=$(mktemp "$CONFIGS/.rollback.XXXXXX") || fail '回滚暂存失败，请检查备份'
-   cp "$backup" "$rt" && chmod 600 "$rt" && mv -f "$rt" "$old" || fail '回滚失败，请检查备份'
-   log_client info "当前配置：$name"
-   log_client info "重启内核"
-   if ! service_restart_wait; then record '更新失败，旧服务恢复失败；备份已保留'; fail '更新失败且旧服务未恢复，请检查备份'; fi
-   log_client info "重启成功"
-   record '更新失败，已回滚'; fail '更新后启动失败，已恢复旧配置'
+   replace_rollback 启动失败
   fi
   log_client info "重启成功"
+  if ! connectivity_ok; then
+   log_client error "更新后网络连通性检查失败"
+   replace_rollback 网络不通
+  fi
   write_panels "$id"
  fi
  save_profile "$id" "$name" "$source" "$url"
@@ -751,6 +777,7 @@ do_update_restart() {
   chmod 600 "$old"
  fi
  rollback_update() {
+  ru_reason=${1:-启动失败}
   if [ "$changed" != 1 ] || [ ! -f "$backup" ]; then
    log_client error "重启失败"
    fail '重启内核失败'
@@ -763,7 +790,7 @@ do_update_restart() {
    if service_restart_wait; then
     log_client info "重启成功"
     record '更新失败，已回滚'
-    fail '更新后启动失败，已恢复旧配置'
+    fail "更新后${ru_reason}，已恢复旧配置"
    fi
    record '更新失败，旧服务恢复失败；备份已保留'
    fail '更新失败且旧服务未恢复，请检查备份'
@@ -771,7 +798,7 @@ do_update_restart() {
   if [ -n "$(running_pid)" ]; then "$INIT" stop >/dev/null 2>&1 || :; fi
   rm -f "$STATE/running" "$STATE/panels"
   record '更新失败，已回滚'
-  fail '更新后启动失败，已恢复旧配置'
+  fail "更新后${ru_reason}，已恢复旧配置"
  }
  log_client info "当前配置：$uname"
  log_client info "重启内核"
@@ -797,6 +824,10 @@ do_update_restart() {
  if ! wait_probe_ready; then
   log_client error "测速实例未就绪"
   fail '配置已更新并重启内核，但测速实例未就绪，请检查配置或端口占用'
+ fi
+ if ! connectivity_ok; then
+  log_client error "更新后网络连通性检查失败"
+  rollback_update 网络不通
  fi
  record '更新并重启成功'
  log_client info "配置更新并重启成功：$uname"

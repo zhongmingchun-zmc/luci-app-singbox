@@ -10,7 +10,7 @@ case "${DISTRIB_ARCH:-}" in aarch64|aarch64_*) :;; *) fail '仅支持 AArch64 �
 command -v ubus >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1 || fail '固件缺少 ubus 或 jsonfilter'
 command -v apk >/dev/null 2>&1 || fail '未找到 apk 包管理器'
 command -v tar >/dev/null 2>&1 || fail '固件缺少 tar'
-[ -f ./luci-app-singbox-0.1.0-r49.apk ] && [ -f ./sing-box-1.14.10-linux-arm64-musl.tar.gz ] || fail '安装包文件缺失'
+[ -f ./luci-app-singbox-0.1.0-r67.apk ] && [ -f ./sing-box-1.14.10-linux-arm64-musl.tar.gz ] || fail '安装包文件缺失'
 echo 'a7d6e6d3a77e572735994a3dda96a48f60b454463d2b03a6fa65bf783e3726a1  ./sing-box-1.14.10-linux-arm64-musl.tar.gz' | sha256sum -c - >/dev/null || fail '内核压缩包完整性校验失败'
 available=$(df -k /overlay 2>/dev/null | awk 'NR==2 {print $4}')
 case "$available" in ''|*[!0-9]*) fail '无法确认可用空间';; esac
@@ -44,11 +44,11 @@ if apk info -e luci-app-singbox-lite >/dev/null 2>&1 || [ -f /etc/config/singbox
  fi
 fi
 set --
-for pkg in ca-bundle firewall4 kmod-inet-diag kmod-nft-queue kmod-tun; do
+for pkg in ca-bundle firewall4 kmod-inet-diag kmod-nft-queue kmod-tun conntrack tcpdump; do
  apk info -e "$pkg" >/dev/null 2>&1 || set -- "$@" "$pkg"
 done
 if [ "$#" -gt 0 ]; then
- apk add "$@" || fail '缺少 sing-box 运行依赖；请确认软件源提供 firewall4、kmod-inet-diag、kmod-nft-queue 和 kmod-tun'
+ apk add "$@" || fail '缺少 sing-box 运行依赖；请确认软件源提供 conntrack、tcpdump、firewall4、kmod-inet-diag、kmod-nft-queue 和 kmod-tun'
 fi
 if [ ! -x /usr/bin/sing-box ]; then
  core_tmp=$(mktemp /usr/bin/.sing-box.XXXXXX) || fail '无法写入 sing-box 内核'
@@ -64,8 +64,8 @@ if [ ! -x /usr/bin/sing-box ]; then
  trap - EXIT HUP INT TERM
 fi
 set --
-if ! apk info -v luci-app-singbox 2>/dev/null | grep -qx 'luci-app-singbox-0.1.0-r49'; then
- set -- "$@" ./luci-app-singbox-0.1.0-r49.apk
+if ! apk info -v luci-app-singbox 2>/dev/null | grep -qx 'luci-app-singbox-0.1.0-r67'; then
+ set -- "$@" ./luci-app-singbox-0.1.0-r67.apk
 fi
 if [ "$#" -gt 0 ]; then
  apk add --allow-untrusted "$@" || fail 'apk 安装失败；旧设置备份保留在 /etc/singbox/migration-uci'

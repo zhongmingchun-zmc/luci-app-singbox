@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-singbox
 PKG_VERSION:=0.1.0
-PKG_RELEASE:=49
+PKG_RELEASE:=67
 PKG_LICENSE:=MIT
 
 include $(INCLUDE_DIR)/package.mk
@@ -12,7 +12,7 @@ define Package/luci-app-singbox
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
   TITLE:=SingBox configuration manager for OpenWrt
-  DEPENDS:=+luci-base +rpcd +jsonfilter +curl +ca-bundle +ucode
+  DEPENDS:=+luci-base +rpcd +jsonfilter +curl +ca-bundle +ucode +conntrack +tcpdump
   PKGARCH:=all
 endef
 
@@ -102,6 +102,7 @@ endef
 define Package/luci-app-singbox/prerm
 #!/bin/sh
 [ -n "$$IPKG_INSTROOT" ] && exit 0
+[ ! -x /usr/libexec/singbox/direct.sh ] || /usr/libexec/singbox/direct.sh cleanup >/dev/null 2>&1 || :
 /usr/libexec/singbox/control.sh stop >/dev/null 2>&1 || :
 /etc/init.d/singbox disable >/dev/null 2>&1 || :
 if [ -f /etc/crontabs/root ]; then

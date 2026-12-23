@@ -50,6 +50,9 @@ grep -q 'DEFAULT_URL=.http://www.gstatic.com/generate_204.' "$repo/luci-app-sing
 grep -q '"update_restart":{}' "$repo/luci-app-singbox/root/usr/libexec/rpcd/singbox" || { echo 'rpc must expose update_restart' >&2; exit 1; }
 grep -q 'update_restart) "$CTL" update-restart' "$repo/luci-app-singbox/root/usr/libexec/rpcd/singbox" || { echo 'rpc must dispatch update_restart' >&2; exit 1; }
 grep -q '"update_restart"' "$repo/luci-app-singbox/root/usr/share/rpcd/acl.d/luci-app-singbox.json" || { echo 'acl must allow update_restart' >&2; exit 1; }
+grep -q '"direct":{}' "$repo/luci-app-singbox/root/usr/libexec/rpcd/singbox" || { echo 'rpc must expose direct' >&2; exit 1; }
+grep -q 'direct) "$DIRECT" snapshot' "$repo/luci-app-singbox/root/usr/libexec/rpcd/singbox" || { echo 'rpc must dispatch direct' >&2; exit 1; }
+grep -q '"direct"' "$repo/luci-app-singbox/root/usr/share/rpcd/acl.d/luci-app-singbox.json" || { echo 'acl must allow direct' >&2; exit 1; }
 if grep -q "E('select'" "$repo/luci-app-singbox/htdocs/luci-static/resources/view/singbox/overview.js"; then echo 'native selects must not be used in the overview UI' >&2; exit 1; fi
 grep -q 'auto_redirect_output_mark' "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe.uc" || { echo 'probe config must derive TUN bypass mark' >&2; exit 1; }
 grep -q '0x2024' "$repo/luci-app-singbox/root/usr/libexec/singbox/score-probe.uc" || { echo 'probe config must default TUN bypass mark to 0x2024' >&2; exit 1; }
@@ -89,3 +92,4 @@ python3 -m json.tool "$repo/luci-app-singbox/root/usr/share/rpcd/acl.d/luci-app-
 if command -v shellcheck >/dev/null 2>&1; then shellcheck -S warning -s sh "$repo"/luci-app-singbox/root/usr/libexec/singbox/*.sh "$repo"/luci-app-singbox/root/usr/libexec/rpcd/singbox "$repo"/packaging/install.sh "$repo"/scripts/build-run.sh; fi
 "$repo/tests/control.sh"
 sh "$repo/tests/score.sh"
+sh "$repo/tests/direct.sh"

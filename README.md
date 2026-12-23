@@ -24,7 +24,7 @@
 | 架构 | AArch64 / arm64（`aarch64_generic`、`aarch64_cortex-a53/a72/a76` 等） |
 | 包管理器 | `apk` |
 | 内核 | 官方 sing-box 1.14.10 |
-| 运行依赖 | `ca-bundle`、`firewall4`、`kmod-inet-diag`、`kmod-nft-queue`、`kmod-tun` |
+| 运行依赖 | `ca-bundle`、`conntrack`、`tcpdump`、`firewall4`、`kmod-inet-diag`、`kmod-nft-queue`、`kmod-tun` |
 | 配置格式 | 完整、可独立运行的 sing-box JSON |
 
 > 不支持 Clash YAML、Base64 节点列表、节点 URI 或订阅转换。
@@ -39,8 +39,9 @@
 - **运行日志**：客户端与内核日志分离，级别选择仅过滤显示，不修改内核配置；支持跳转和清空。
 - **开机自启**：支持启用开机自启及延迟启动。
 - **变更管理**：右上角实时显示未保存配置数量，一次性保存全部修改。
-- **节点评分**：默认关闭，可在页面总开关开启；按 `server` 去重对全部节点异步测速（连测 3 次取中位数），记录协议类型、可用率、当前/平均延迟与曲线；支持 1–30 天统计、定时测速、1–4 并发线程、内核失效节点置灰与清理（需启用 Clash API）。
+- **节点评分**：默认关闭，可在页面总开关开启；按 `server` 去重对全部节点异步测速（连测 3 次取中位数），记录协议类型、可用率、当前/平均延迟与曲线；支持 1–30 天统计、每日测速时间段（默认 19:00–23:00）、测速频率、1–4 并发线程、内核失效节点置灰与清理（需启用 Clash API）。
 - **最佳节点**：当前配置中的节点在统计范围内各完成至少 3 轮（9 次探测）测速后，每轮自动选举综合评分前 3 名；支持一键切换最佳节点列表与返回，并可让默认列表显示金色「最佳」徽章。
+- **系统直连**：实时展示未进入 sing-box TUN 的局域网转发连接；通过 nftables 专用 conntrack mark 采集连接，并结合 `br-lan` UDP DNS 旁路监听与 TLS ClientHello SNI 关联目标域名，展示发起设备、目标域名/IP、协议类型、上下行速率/流量与连接时长。DoH/DoT、ECH 或 IP 直连可能只显示 IP，QUIC 会归入 UDP。
 
 ## 特色
 
@@ -55,8 +56,8 @@
 从 Releases 下载 `.run` 和同名 `.sha256`，通过 SSH 执行：
 
 ```sh
-sha256sum -c luci-app-singbox-v0.1.0-r49-arm64.run.sha256
-sh luci-app-singbox-v0.1.0-r49-arm64.run
+sha256sum -c luci-app-singbox-v0.1.0-r67-arm64.run.sha256
+sh luci-app-singbox-v0.1.0-r67-arm64.run
 ```
 
 安装完成后进入 **服务 → SingBox**。
