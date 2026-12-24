@@ -56,8 +56,8 @@
 从 Releases 下载 `.run` 和同名 `.sha256`，通过 SSH 执行：
 
 ```sh
-sha256sum -c luci-app-singbox-v0.1.0-r71-arm64.run.sha256
-sh luci-app-singbox-v0.1.0-r71-arm64.run
+sha256sum -c luci-app-singbox-v0.1.0-r73-arm64.run.sha256
+sh luci-app-singbox-v0.1.0-r73-arm64.run
 ```
 
 安装完成后进入 **服务 → SingBox**。

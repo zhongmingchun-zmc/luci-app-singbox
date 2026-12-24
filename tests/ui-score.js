@@ -20,8 +20,28 @@ function mkEl(tag, attrs, children) {
     textContent: '',
     disabled: false,
     value: '',
-    appendChild(child) { this.children.push(child); return child; },
-    replaceChildren(...items) { this.children = items; },
+    parentNode: null,
+    appendChild(child) { if (child && typeof child === 'object') child.parentNode = this; this.children.push(child); return child; },
+    insertBefore(child, ref) {
+      if (child && typeof child === 'object') child.parentNode = this;
+      const index = ref ? this.children.indexOf(ref) : -1;
+      if (index < 0) this.children.push(child); else this.children.splice(index, 0, child);
+      return child;
+    },
+    removeChild(child) {
+      const index = this.children.indexOf(child);
+      if (index >= 0) this.children.splice(index, 1);
+      if (child && typeof child === 'object') child.parentNode = null;
+      return child;
+    },
+    replaceChildren(...items) {
+      this.children = [];
+      for (const item of items) {
+        if (item && typeof item === 'object') item.parentNode = this;
+        this.children.push(item);
+      }
+    },
+    get lastChild() { return this.children[this.children.length - 1] || null; },
     setAttribute(key, value) { this.attrs[key] = value; },
     blur() { this.blurred = true; }
   };
@@ -35,8 +55,7 @@ function mkEl(tag, attrs, children) {
   const list = Array.isArray(children) ? children : (children == null ? [] : [children]);
   for (const child of list) {
     if (child == null) continue;
-    if (typeof child === 'object' && child.tagName) el.children.push(child);
-    else if (typeof child === 'object') el.children.push(child);
+    if (typeof child === 'object') { child.parentNode = el; el.children.push(child); }
     else el.children.push({ text: String(child) });
   }
   return el;
@@ -479,12 +498,16 @@ const directData2 = Object.assign({}, directData1, {
 });
 instance.ingestDirectData(directData2);
 instance.renderDirectTable();
+if (instance.directTbody.children.length !== 1) throw new Error('direct rows should be reconciled in place');
 const directRow2 = instance.directTbody.children[0];
+if (directRow2 !== directRow) throw new Error('direct row element should be reused across renders');
 if (!textOf(directRow2).includes('1 KB/s') || !textOf(directRow2).includes('2 KB/s')) throw new Error('direct rate delta wrong: ' + textOf(directRow2));
 if (instance.directRates[directFlow.id].down !== 2048) throw new Error('direct down rate math wrong');
 instance.directData = { ok:true, now, accounting:true, dns:true, flows:[] };
 instance.renderDirectTable();
-if (!String(instance.directTbody.children[0].attrs.class).includes('singbox-direct-empty')) throw new Error('direct empty row missing');
+if (instance.directTbody.children.length !== 1 || !String(instance.directTbody.children[0].attrs.class).includes('singbox-direct-row')) throw new Error('transient empty snapshot should keep previous rows');
+instance.renderDirectTable();
+if (instance.directTbody.children.length !== 1 || !String(instance.directTbody.children[0].attrs.class).includes('singbox-direct-empty')) throw new Error('direct empty row missing after two empty snapshots');
 
 // Best-node list: toggle, back arrow, toast, voting threshold, and optional badges in the default list.
 if (!source.includes("'singbox-score-best-btn singbox-score-best-pc'") || !source.includes("'singbox-score-best-btn singbox-score-best-mobile'")) throw new Error('best node buttons missing');

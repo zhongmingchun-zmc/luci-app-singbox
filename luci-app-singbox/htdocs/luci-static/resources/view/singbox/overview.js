@@ -1168,6 +1168,36 @@ return view.extend({
   });
   this.directStatusLine.replaceChildren(...line);
  },
+ buildDirectCells: function(item, accounting) {
+  const { flow, src, dst, domain, deviceName, rate, firstSeen, duration } = item;
+  const dport = String(flow.dst_port || '');
+  const proto = String(flow.proto || '').toLowerCase();
+  const target = dst;
+  const targetTitle = dst + (dport && dport !== '0' ? ':' + dport : '');
+  const deviceCell = E('td', { 'class':'singbox-direct-cell-device', 'data-label':'设备名称', title:deviceName ? deviceName + '（' + src + '）' : src }, E('div', { 'class':'singbox-direct-device-line' }, [
+   E('span', { 'class':'singbox-direct-device-name' }, deviceName || '-'),
+   E('span', { 'class':'singbox-direct-device-ip' }, src)
+  ]));
+  const srcCell = E('td', { 'class':'singbox-direct-cell-src', 'data-label':'设备 IP', title:src }, E('span', { 'class':'singbox-direct-ip' + (src ? '' : ' is-empty') }, src || '--'));
+  const domainCell = E('td', { 'class':'singbox-direct-cell-domain', 'data-label':'目标域名', title:domain || '未捕获到该连接的 DNS 解析或 TLS SNI；可能使用 ECH、IP 直连，或连接在监听启动前已建立' }, E('span', { 'class':'singbox-direct-domain' + (domain ? '' : ' is-empty') }, domain || '--'));
+  const dstCell = E('td', { 'class':'singbox-direct-cell-dst', 'data-label':'目标IP', title:targetTitle }, E('span', { 'class':'singbox-direct-ip' + (target ? '' : ' is-empty') }, target || '--'));
+  const protoCell = E('td', { 'class':'singbox-direct-cell-proto', 'data-label':'类型' }, E('span', { 'class':'singbox-direct-proto' + (proto === 'udp' ? ' is-udp' : proto === 'icmp' ? ' is-icmp' : '') }, proto ? proto.toUpperCase() : '--'));
+  const downRateCell = E('td', { 'class':'singbox-direct-cell-down-rate', 'data-label':'下载速度' }, E('span', { 'class':'singbox-direct-rate is-down' }, accounting ? fmtDirectRate(rate.down) : '--'));
+  const upRateCell = E('td', { 'class':'singbox-direct-cell-up-rate', 'data-label':'上传速度' }, E('span', { 'class':'singbox-direct-rate is-up' }, accounting ? fmtDirectRate(rate.up) : '--'));
+  const downloadCell = E('td', { 'class':'singbox-direct-cell-download', 'data-label':'下载量' }, E('span', { 'class':'singbox-direct-bytes' }, accounting ? fmtTrafficBytes(flow.download_bytes) : '--'));
+  const uploadCell = E('td', { 'class':'singbox-direct-cell-upload', 'data-label':'上传量' }, E('span', { 'class':'singbox-direct-bytes' }, accounting ? fmtTrafficBytes(flow.upload_bytes) : '--'));
+  const durationCell = E('td', { 'class':'singbox-direct-cell-duration', 'data-label':'连接时间', title:firstSeen ? '连接开始于 ' + fmtEpoch(firstSeen) : '' }, E('span', { 'class':'singbox-direct-duration' }, duration == null ? '--' : fmtDirectDuration(duration)));
+  return [deviceCell, srcCell, domainCell, dstCell, protoCell, downRateCell, upRateCell, downloadCell, uploadCell, durationCell];
+ },
+ directRowSignature: function(item, accounting) {
+  const { flow, src, dst, domain, deviceName, rate, firstSeen, duration } = item;
+  return [
+   src, dst, domain, deviceName, String(flow.dst_port || ''), String(flow.proto || '').toLowerCase(),
+   accounting ? fmtDirectRate(rate.down) : '--', accounting ? fmtDirectRate(rate.up) : '--',
+   accounting ? fmtTrafficBytes(flow.download_bytes) : '--', accounting ? fmtTrafficBytes(flow.upload_bytes) : '--',
+   firstSeen, duration == null ? '--' : fmtDirectDuration(duration)
+  ].join('\u0001');
+ },
  renderDirectTable: function() {
   if (!this.directTbody) return;
   this.updateDirectSortIndicators();
@@ -1193,39 +1223,59 @@ return view.extend({
   if (query) items = items.filter(item => item.domain.toLowerCase().includes(query) || item.dst.toLowerCase().includes(query));
   items = this.sortDirectItems(items, accounting);
   if (this.directFilterHint) this.directFilterHint.textContent = query ? '匹配 ' + items.length + ' 条连接' : '';
-  this.directTbody.replaceChildren();
+  const tbody = this.directTbody;
+  const rows = this.directRows || (this.directRows = new Map());
+  // 服务端偶发返回空快照（conntrack 标记被重置）时保留上一帧，连续两次为空才显示空态
+  if (!items.length && !query && rows.size) {
+   this.directEmptyStreak = (this.directEmptyStreak || 0) + 1;
+   if (this.directEmptyStreak < 2) return;
+  } else {
+   this.directEmptyStreak = 0;
+  }
+  if (this.directEmptyRow) {
+   if (this.directEmptyRow.parentNode) this.directEmptyRow.parentNode.removeChild(this.directEmptyRow);
+   this.directEmptyRow = null;
+  }
   if (!items.length) {
+   for (const row of rows.values()) if (row.parentNode) row.parentNode.removeChild(row);
+   rows.clear();
    const message = query
     ? '没有匹配「' + rawQuery + '」的连接'
     : (data.dns === false
      ? '暂无系统直连连接；DNS 监听尚未就绪，域名可能暂时显示为 --'
      : '暂无系统直连连接，新的非 TUN 转发连接会自动显示');
-   this.directTbody.appendChild(E('tr', { 'class':'singbox-direct-empty' }, E('td', { colspan:10, style:'text-align:center;color:#6b7280' }, message)));
+   this.directEmptyRow = E('tr', { 'class':'singbox-direct-empty' }, E('td', { colspan:10, style:'text-align:center;color:#6b7280' }, message));
+   tbody.appendChild(this.directEmptyRow);
    return;
   }
+  // 按 id 复用行元素：只更新内容变化的行，不整体清空重建，避免列表闪烁与滚动位置丢失
+  const next = [];
+  const seen = new Set();
   for (const item of items) {
-   const { flow, src, dst, domain, deviceName, rate, firstSeen, duration } = item;
-   const dport = String(flow.dst_port || '');
-   const proto = String(flow.proto || '').toLowerCase();
-   const target = dst;
-   const targetTitle = dst + (dport && dport !== '0' ? ':' + dport : '');
-   const deviceCell = E('td', { 'class':'singbox-direct-cell-device', 'data-label':'设备名称', title:deviceName ? deviceName + '（' + src + '）' : src }, E('div', { 'class':'singbox-direct-device-line' }, [
-    E('span', { 'class':'singbox-direct-device-name' }, deviceName || '-'),
-    E('span', { 'class':'singbox-direct-device-ip' }, src)
-   ]));
-   const srcCell = E('td', { 'class':'singbox-direct-cell-src', 'data-label':'设备 IP', title:src }, E('span', { 'class':'singbox-direct-ip' + (src ? '' : ' is-empty') }, src || '--'));
-   const domainCell = E('td', { 'class':'singbox-direct-cell-domain', 'data-label':'目标域名', title:domain || '未捕获到该连接的 DNS 解析或 TLS SNI；可能使用 ECH、IP 直连，或连接在监听启动前已建立' }, E('span', { 'class':'singbox-direct-domain' + (domain ? '' : ' is-empty') }, domain || '--'));
-   const dstCell = E('td', { 'class':'singbox-direct-cell-dst', 'data-label':'目标IP', title:targetTitle }, E('span', { 'class':'singbox-direct-ip' + (target ? '' : ' is-empty') }, target || '--'));
-   const protoCell = E('td', { 'class':'singbox-direct-cell-proto', 'data-label':'类型' }, E('span', { 'class':'singbox-direct-proto' + (proto === 'udp' ? ' is-udp' : proto === 'icmp' ? ' is-icmp' : '') }, proto ? proto.toUpperCase() : '--'));
-   const downRateCell = E('td', { 'class':'singbox-direct-cell-down-rate', 'data-label':'下载速度' }, E('span', { 'class':'singbox-direct-rate is-down' }, accounting ? fmtDirectRate(rate.down) : '--'));
-   const upRateCell = E('td', { 'class':'singbox-direct-cell-up-rate', 'data-label':'上传速度' }, E('span', { 'class':'singbox-direct-rate is-up' }, accounting ? fmtDirectRate(rate.up) : '--'));
-   const downloadCell = E('td', { 'class':'singbox-direct-cell-download', 'data-label':'下载量' }, E('span', { 'class':'singbox-direct-bytes' }, accounting ? fmtTrafficBytes(flow.download_bytes) : '--'));
-   const uploadCell = E('td', { 'class':'singbox-direct-cell-upload', 'data-label':'上传量' }, E('span', { 'class':'singbox-direct-bytes' }, accounting ? fmtTrafficBytes(flow.upload_bytes) : '--'));
-   const durationCell = E('td', { 'class':'singbox-direct-cell-duration', 'data-label':'连接时间', title:firstSeen ? '连接开始于 ' + fmtEpoch(firstSeen) : '' }, E('span', { 'class':'singbox-direct-duration' }, duration == null ? '--' : fmtDirectDuration(duration)));
-   this.directTbody.appendChild(E('tr', { 'class':'singbox-direct-row' }, [
-    deviceCell, srcCell, domainCell, dstCell, protoCell, downRateCell, upRateCell, downloadCell, uploadCell, durationCell
-   ]));
+   const signature = this.directRowSignature(item, accounting);
+   let row = rows.get(item.id);
+   if (!row) {
+    row = E('tr', { 'class':'singbox-direct-row' }, this.buildDirectCells(item, accounting));
+    row.singboxSignature = signature;
+    rows.set(item.id, row);
+   } else if (row.singboxSignature !== signature) {
+    row.replaceChildren(...this.buildDirectCells(item, accounting));
+    row.singboxSignature = signature;
+   }
+   next.push(row);
+   seen.add(item.id);
   }
+  for (const [id, row] of Array.from(rows.entries())) {
+   if (seen.has(id)) continue;
+   if (row.parentNode) row.parentNode.removeChild(row);
+   rows.delete(id);
+  }
+  for (let index = 0; index < next.length; index++) {
+   const current = tbody.children[index];
+   if (current === next[index]) continue;
+   tbody.insertBefore(next[index], current || null);
+  }
+  while (tbody.children.length > next.length) tbody.removeChild(tbody.lastChild);
  },
  sortDirectItems: function(items, accounting) {
   const key = this.directSortKey;

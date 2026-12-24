@@ -47,6 +47,18 @@ prune_map() {
  mv -f "$tmp" "$MAP" 2>/dev/null || rm -f "$tmp"
 }
 
+prune_map_live() {
+ [ -f "$MAP" ] || return 0
+ lines=$(wc -l < "$MAP" 2>/dev/null | tr -d ' ')
+ case "$lines" in ''|*[!0-9]*) return 0;; esac
+ [ "$lines" -le 5000 ] && return 0
+ tmp=$MAP.live.tmp
+ tail -n 2500 "$MAP" > "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || :; return 0; }
+ # 原地覆盖：保持正在追加写入的 awk 句柄仍然有效
+ cat "$tmp" > "$MAP" 2>/dev/null || :
+ rm -f "$tmp" 2>/dev/null || :
+}
+
 cleanup() {
  trap - 0 HUP INT TERM
  [ -z "$TP" ] || kill "$TP" 2>/dev/null || :
@@ -217,6 +229,7 @@ run_watch() {
     stop_capture
     exit 0
    fi
+   prune_map_live
   done
   stop_capture
   sleep 1

@@ -23,21 +23,38 @@ DNSMAP=$STATE/dns-map.tsv
 DEVICES=$STATE/direct-devices.tsv
 ACTIVE=$STATE/direct-active
 
+JSON_TAB=$(printf '\t')
+JSON_CR=$(printf '\r')
+JSON_NL='
+'
+JSON_Q=''
+JSON_N=0
+
+# 结果写入 JSON_Q，避免每条连接都 fork 子 shell（实测每次命令替换约 4ms）
 json_quote() {
- printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\r/\\r/g; s/\t/\\t/g' | tr -d '\n'
+ case "$1" in
+  *\\*|*\"*|*"$JSON_TAB"*|*"$JSON_CR"*|*"$JSON_NL"*)
+   JSON_Q=$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\r/\\r/g; s/\t/\\t/g' | tr -d '\n');;
+  *) JSON_Q=$1;;
+ esac
 }
 
+# 结果写入 JSON_N
 json_num() {
- case "${1:-}" in ''|*[!0-9]*) printf '0';; *) printf '%s' "$1";; esac
+ case "${1:-}" in ''|*[!0-9]*) JSON_N=0;; *) JSON_N=$1;; esac
 }
+
+SNAP_TMP=''
 
 cleanup_tmp() {
- rm -f "$STATE"/.direct-* 2>/dev/null || :
+ [ -z "$SNAP_TMP" ] || rm -rf "$SNAP_TMP" 2>/dev/null || :
  rm -f "$NFT_SIG.tmp" 2>/dev/null || :
 }
 
 emit_error() {
- printf '{"ok":false,"error":"%s","now":%s}\n' "$(json_quote "$1")" "$(json_num "$NOW")"
+ json_quote "$1"
+ json_num "$NOW"
+ printf '{"ok":false,"error":"%s","now":%s}\n' "$JSON_Q" "$JSON_N"
  exit 0
 }
 
@@ -146,8 +163,35 @@ build_devices() {
  fi
 }
 
-parse_conntrack() {
- awk -v bit="$MARK_DEC" '
+snapshot() {
+ mkdir -p "$STATE" 2>/dev/null || exit 1
+ chmod 700 "$STATE" 2>/dev/null || :
+ : > "$ACTIVE"
+ [ -x "$NFT" ] || emit_error '未安装 nftables，无法创建系统直连观察规则'
+ [ -x "$CONNTRACK" ] || emit_error '未安装 conntrack，无法读取系统直连连接'
+ LAN_IF=$(lan_ifname)
+ build_tun_list
+ NFT_ERROR=''
+ ensure_nft || emit_error "创建系统直连观察规则失败：${NFT_ERROR:-nft 执行失败}"
+ enable_acct
+ start_dns_watch
+ build_devices
+ [ -f "$DNSMAP" ] || : > "$DNSMAP"
+ [ -f "$FLOW_STATE" ] || : > "$FLOW_STATE"
+ # 每进程独立临时目录：并发快照时不能互相删除对方的临时文件
+ SNAP_TMP=$(mktemp -d "$STATE/.direct-tmp.XXXXXX") || emit_error '创建连接临时文件失败'
+ raw=$SNAP_TMP/conntrack.txt
+ state_new=$SNAP_TMP/state.tsv
+ : > "$state_new"
+ acct_flag=false; [ "$ACCOUNTING" = 1 ] && acct_flag=true
+ dns_flag=false; [ "$DNS_OK" = 1 ] && dns_flag=true
+ json_num "$NOW"
+ # 单次 awk 完成：解析 conntrack、延续首次出现时间、截断、关联设备与域名、输出 JSON
+ collect() {
+  : > "$state_new"
+  "$CONNTRACK" -L -o extended > "$raw" 2>/dev/null || return 1
+  payload=$(awk -v bit="$MARK_DEC" -v now="$JSON_N" -v max="$MAX_FLOWS" -v stateout="$state_new" \
+  -v acct="$acct_flag" -v dnsflag="$dns_flag" '
   function hexdec(s, i, d, n) {
    s = tolower(substr(s, 3))
    if (s == "") return -1
@@ -165,10 +209,61 @@ parse_conntrack() {
    if (n < 0) return 0
    return int(n / bit) % 2 == 1
   }
-  /^(ipv4|ipv6)[ \t]/ {
+  function esc(s,   out, i, c) {
+   # 字段都来自单行来源（conntrack 行、已校验域名、已清洗设备名），只需转义引号与反斜杠
+   if (index(s, "\\") == 0 && index(s, "\"") == 0) return s
+   out = ""
+   for (i = 1; i <= length(s); i++) {
+    c = substr(s, i, 1)
+    if (c == "\\") out = out "\\\\"
+    else if (c == "\"") out = out "\\\""
+    else if (c == "\r") out = out "\\r"
+    else if (c == "\t") out = out "\\t"
+    else if (c == "\n") continue
+    else out = out c
+   }
+   return out
+  }
+  function num(s) { return (s ~ /^[0-9]+$/) ? s : "0" }
+  function better(a, b) { return ups[a] > ups[b] || (ups[a] == ups[b] && downs[a] > downs[b]) }
+  function top_insert(idx,   j) {
+   j = ntop + 1
+   while (j > 1 && better(idx, top[j - 1])) { top[j] = top[j - 1]; j-- }
+   top[j] = idx
+   ntop++
+  }
+  FILENAME == ARGV[1] {
+   tab = index($0, "\t")
+   if (tab > 1) first[substr($0, 1, tab - 1)] = substr($0, tab + 1)
+   next
+  }
+  FILENAME == ARGV[2] {
+   split($0, fields, "|")
+   if (fields[1] != "" && fields[2] != "") device[fields[1]] = fields[2]
+   next
+  }
+  FILENAME == ARGV[3] {
+   if (split($0, fields, "\t") >= 3) {
+    key = fields[1] SUBSEP fields[2]
+    if (!(key in dnseen)) { dnseen[key] = 1; dnsentries++ }
+    if (fields[1] != "" && fields[2] != "" && fields[3] != "") dns[key] = fields[3]
+   }
+   next
+  }
+  {
+   if ($0 !~ /^(ipv4|ipv6)[ \t]/) next
    proto = $3
    if (proto !~ /^[a-z0-9]+$/) next
-   src = ""; dst = ""; sport = ""; dport = ""; up = 0; down = 0; bcount = 0; marked = 0
+   marked = 0
+   rest = $0
+   while (match(rest, /(^| )mark=[^ ]+/)) {
+    frag = substr(rest, RSTART, RLENGTH)
+    sub(/^.*mark=/, "", frag)
+    if (is_marked(frag)) { marked = 1; break }
+    rest = substr(rest, RSTART + RLENGTH)
+   }
+   if (!marked) next
+   src = ""; dst = ""; sport = ""; dport = ""; up = 0; down = 0; bcount = 0
    for (i = 4; i <= NF; i++) {
     p = index($i, "=")
     if (!p) continue
@@ -182,103 +277,48 @@ parse_conntrack() {
      bcount++
      if (bcount == 1) up = value
      else if (bcount == 2) down = value
-    } else if (key == "mark" && is_marked(value)) marked = 1
+    }
    }
-   if (!marked || src == "" || dst == "") next
-   printf "%s|%s|%s|%s|%s|%.0f|%.0f\n", proto, src, sport, dst, dport, up, down
-  }'
-}
-
-snapshot() {
- mkdir -p "$STATE" 2>/dev/null || exit 1
- chmod 700 "$STATE" 2>/dev/null || :
- : > "$ACTIVE"
- [ -x "$NFT" ] || emit_error '未安装 nftables，无法创建系统直连观察规则'
- [ -x "$CONNTRACK" ] || emit_error '未安装 conntrack，无法读取系统直连连接'
- LAN_IF=$(lan_ifname)
- build_tun_list
- NFT_ERROR=''
- ensure_nft || emit_error "创建系统直连观察规则失败：${NFT_ERROR:-nft 执行失败}"
- enable_acct
- start_dns_watch
- build_devices
- [ -f "$DNSMAP" ] || : > "$DNSMAP"
- raw=$(mktemp "$STATE/.direct-raw.XXXXXX") || emit_error '创建连接临时文件失败'
- if ! "$CONNTRACK" -L -o extended > "$raw" 2>/dev/null; then emit_error '读取 conntrack 连接失败'; fi
- flows=$(mktemp "$STATE/.direct-flows.XXXXXX") || emit_error '创建连接临时文件失败'
- parse_conntrack < "$raw" > "$flows"
- total=$(wc -l < "$flows" 2>/dev/null | tr -d ' ')
- case "$total" in ''|*[!0-9]*) total=0;; esac
- enriched=$(mktemp "$STATE/.direct-enriched.XXXXXX") || emit_error '创建连接临时文件失败'
- limited=$(mktemp "$STATE/.direct-limited.XXXXXX") || emit_error '创建连接临时文件失败'
- state_new=$(mktemp "$STATE/.direct-state.XXXXXX") || emit_error '创建连接临时文件失败'
- [ -f "$FLOW_STATE" ] || : > "$FLOW_STATE"
- : > "$state_new"
- awk -F '|' -v now="$NOW" -v stateout="$state_new" '
-  FILENAME == ARGV[1] {
-   tab = index($0, "\t")
-   if (tab > 1) first[substr($0, 1, tab - 1)] = substr($0, tab + 1)
-   next
-  }
-  {
-   id = $1 "|" $2 "|" $3 "|" $4 "|" $5
+   if (src == "" || dst == "") next
+   id = proto "|" src "|" sport "|" dst "|" dport
    seen = first[id] + 0
    if (seen <= 0) seen = now
    print id "\t" seen > stateout
-   print $0 "|" seen
-  }' "$FLOW_STATE" "$flows" > "$enriched"
- mv -f "$state_new" "$FLOW_STATE" 2>/dev/null || :
- if [ "$total" -gt "$MAX_FLOWS" ]; then
-  if ! LC_ALL=C sort -t '|' -k6,6nr -k7,7nr "$enriched" > "$limited" 2>/dev/null; then
-   cp "$enriched" "$limited" 2>/dev/null || :
-  fi
-  head -n "$MAX_FLOWS" "$limited" > "$limited.cut" 2>/dev/null || :
-  mv -f "$limited.cut" "$limited" 2>/dev/null || :
- else
-  cp "$enriched" "$limited" 2>/dev/null || :
- fi
- [ -f "$DEVICES" ] || : > "$DEVICES"
- [ -f "$DNSMAP" ] || : > "$DNSMAP"
- joined=$(mktemp "$STATE/.direct-joined.XXXXXX") || emit_error '创建连接临时文件失败'
- awk '
-  FILENAME == ARGV[1] {
-   split($0, fields, "|")
-   if (fields[1] != "" && fields[2] != "") device[fields[1]] = fields[2]
-   next
+   n++
+   ids[n] = id; protos[n] = proto; srcs[n] = src; sports[n] = sport; dsts[n] = dst; dports[n] = dport
+   ups[n] = up + 0; downs[n] = down + 0; seens[n] = seen
+   if (ntop < max) top_insert(n)
+   else if (better(n, top[max])) { ntop--; top_insert(n) }
+   else dropped = 1
   }
-  FILENAME == ARGV[2] {
-   split($0, fields, "\t")
-   if (fields[1] != "" && fields[2] != "" && fields[3] != "") {
-    dns[fields[1] SUBSEP fields[2]] = fields[3]
+  END {
+   total = n + 0
+   if (dropped) shown = ntop
+   else { shown = total; for (i = 1; i <= total; i++) top[i] = i }
+   printf "{\"ok\":true,\"now\":%s,\"accounting\":%s,\"dns\":%s,\"dns_entries\":%s,\"total_flows\":%s,\"shown_flows\":%s,\"truncated\":%s,\"flows\":[", num(now), acct, dnsflag, dnsentries + 0, total, shown, (total > shown ? "true" : "false")
+   comma = ""
+   for (k = 1; k <= shown; k++) {
+    i = top[k]
+    key = srcs[i] SUBSEP dsts[i]
+    domain = (key in dns) ? dns[key] : ""
+    name = (srcs[i] in device) ? device[srcs[i]] : ""
+    printf "%s{\"id\":\"%s\",\"proto\":\"%s\",\"src\":\"%s\",\"src_port\":\"%s\",\"dst\":\"%s\",\"dst_port\":\"%s\",\"device\":\"%s\",\"domain\":\"%s\",\"upload_bytes\":%.0f,\"download_bytes\":%.0f,\"first_seen\":%s}", comma, esc(ids[i]), esc(protos[i]), esc(srcs[i]), esc(sports[i]), esc(dsts[i]), esc(dports[i]), esc(name), esc(domain), ups[i], downs[i], num(seens[i])
+    comma = ","
    }
-   next
-  }
-  {
-   split($0, fields, "|")
-   if (fields[1] == "" || fields[2] == "" || fields[4] == "") next
-   key = fields[2] SUBSEP fields[4]
-   domain = (key in dns) ? dns[key] : ""
-   name = (fields[2] in device) ? device[fields[2]] : ""
-   print $0 "|" domain "|" name
-  }' "$DEVICES" "$DNSMAP" "$limited" > "$joined"
- shown=$(wc -l < "$joined" 2>/dev/null | tr -d ' ')
- case "$shown" in ''|*[!0-9]*) shown=0;; esac
- dns_entries=$(awk -F '\t' 'NF >= 3 && !seen[$1 SUBSEP $2]++ { n++ } END { print n + 0 }' "$DNSMAP" 2>/dev/null || echo 0)
- case "$dns_entries" in ''|*[!0-9]*) dns_entries=0;; esac
- printf '{"ok":true,"now":%s,"accounting":%s,"dns":%s,"dns_entries":%s,"total_flows":%s,"shown_flows":%s,"truncated":%s,"flows":[' \
-  "$(json_num "$NOW")" "$([ "$ACCOUNTING" = 1 ] && echo true || echo false)" "$([ "$DNS_OK" = 1 ] && echo true || echo false)" \
-  "$dns_entries" "$total" "$shown" "$([ "$total" -gt "$shown" ] && echo true || echo false)"
- comma=''
- while IFS='|' read -r proto src sport dst dport up down first_seen domain device; do
-  [ -n "$proto" ] && [ -n "$src" ] && [ -n "$dst" ] || continue
-  up=$(json_num "$up"); down=$(json_num "$down"); first_seen=$(json_num "$first_seen")
-  flow_id="$proto|$src|$sport|$dst|$dport"
-  printf '%s{"id":"%s","proto":"%s","src":"%s","src_port":"%s","dst":"%s","dst_port":"%s","device":"%s","domain":"%s","upload_bytes":%s,"download_bytes":%s,"first_seen":%s}' \
-   "$comma" "$(json_quote "$flow_id")" "$(json_quote "$proto")" "$(json_quote "$src")" "$(json_quote "$sport")" \
-   "$(json_quote "$dst")" "$(json_quote "$dport")" "$(json_quote "$device")" "$(json_quote "$domain")" "$up" "$down" "$first_seen"
-  comma=,
- done < "$joined"
- printf ']}\n'
+   printf "]}\n"
+  }' "$FLOW_STATE" "$DEVICES" "$DNSMAP" "$raw") || return 1
+  return 0
+ }
+ if ! collect; then emit_error '读取 conntrack 连接失败'; fi
+ # 并发快照可能拿到被截断的 conntrack 导出：上一轮有连接、本轮解析为 0 且 conntrack 仍有连接时重试一次
+ case "$payload" in
+  *'"total_flows":0'*)
+   if [ -s "$FLOW_STATE" ] && [ -n "$("$CONNTRACK" -L 2>/dev/null | head -n 1)" ]; then
+    if ! collect; then emit_error '读取 conntrack 连接失败'; fi
+   fi;;
+ esac
+ mv -f "$state_new" "$FLOW_STATE" 2>/dev/null || :
+ printf '%s\n' "$payload"
  exit 0
 }
 
