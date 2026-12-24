@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-singbox
 PKG_VERSION:=0.1.0
-PKG_RELEASE:=67
+PKG_RELEASE:=71
 PKG_LICENSE:=MIT
 
 include $(INCLUDE_DIR)/package.mk
